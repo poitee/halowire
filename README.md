@@ -1,6 +1,6 @@
 # halowire
 
-Hand-written **AMD RDNA 3.5 (`gfx1151` / Strix Halo / Radeon 8060S)** AMDGPU ISA Q4_0 GEMV and LPDDR5X roofline microbenchmark — pushing single-token quantized matvec right onto the LPDDR5X wire (**232.7 GB/s**, **98.6%** of the measured **236.0 GB/s** deep read ceiling, **90.9%** of theoretical 256 GB/s LPDDR5X-8000 pin bandwidth, `max_abs_err = 1.9e-06`).
+Hand-written **AMD RDNA 3.5 (`gfx1151` / Strix Halo / Radeon 8060S)** AMDGPU ISA Q4_0 GEMV and LPDDR5X roofline microbenchmark — pushing single-token quantized matvec right onto the LPDDR5X wire (**237.7 GB/s**, **100.7%** of the measured **236.0 GB/s** `bw_read_cu_deep` probe, **92.9%** of theoretical 256 GB/s LPDDR5X-8000 pin bandwidth, `max_abs_err = 1.9e-06`).
 
 ## Measured Silicon Hillclimb (`gfx1151`, Radeon 8060S, 40 CUs, Cold MALL `[8192×8192] × 12 = 432 MiB`)
 
@@ -19,7 +19,10 @@ Hand-written **AMD RDNA 3.5 (`gfx1151` / Strix Halo / Radeon 8060S)** AMDGPU ISA
 | `v16a_pipe3` | 3-slot (`53` VGPRs, `vmcnt(6)`) on `v15_repack` | `0.1626` | `232.2` | `98.4%` | `1.9e-06` | Tied/slight reg (`-0.1 pp`) |
 | `v16b_pipe5` | 5-slot (`71` VGPRs, `vmcnt(12)`) on `v15_repack` | `0.1629` | `231.7` | `98.2%` | `1.9e-06` | Rejected (`med 0.2441 ms` VMEM pressure) |
 | `v17a_pipe_lds` | 4-deep pipelined LDS `x` fill + pre-barrier 4-slot weight prologue | `0.1624` | `232.4` | `98.5%` | `1.9e-06` | Tied cold MALL; `+3.9%` on warm `[512×8192]` |
-| **`v17b_branchless`** | **`v17a` + branchless steady-state `vmcnt(9)` loop + separate 4-slot drain** | **`0.1622`** | **`232.7`** | **`98.6%`** | **`1.9e-06`** | **Best (`1.86×` vs v0; `+14.7%` warm `[512×8192]`: `0.0160→0.0139 ms`)** |
+| `v17b_branchless` (`R=2`, 1024 WGs) | `v17a` + branchless steady-state `vmcnt(9)` loop + separate 4-slot drain | `0.1622` | `232.7` | `98.6%` | `1.9e-06` | Accepted (`+14.7%` warm `[512×8192]`: `0.0160→0.0139 ms`) |
+| `v17b_r4_512wg` (`R=4`, 512 WGs) | `v17b` with `R=4` rows/wave (fewer WGs, 4× LDS `x` reuse) | `0.1695` | `222.7` | `94.4%` | `1.9e-06` | Rejected (`-4.3%`: coarser WG tail imbalance) |
+| `v18_contig` (`80/160/320` WGs) | Persistent contiguous row slices on repacked single-stream layout | `0.1719` | `219.6` | `93.1%` | `1.9e-06` | Rejected (`-5.6%`: static grid trails HW WG scheduling) |
+| **`v17b_r1_2048wg` (`R=1`, 2048 WGs)** | **`v17b` with `R=1` (4 rows/WG): all 4 weight slots issued pre-barrier, 0 steady-state loop iters, straight-line 4-slot drain + fine-grained 2048-WG HW scheduling** | **`0.1588`** | **`237.7`** | **`100.7%`** | **`1.9e-06`** | **Best (`1.90×` vs v0; `1.023×` vs `v15_repack`; `92.9%` of 256 GB/s pin BW; `~34.0 tok/s @ 7 GB`)** |
 
 Raw read ceiling probes (`500 MiB`, `gfx1151` ASM):
 - `bw_read_f32x4` (WGP, cached): `~214 GB/s`
@@ -47,8 +50,9 @@ Raw read ceiling probes (`500 MiB`, `gfx1151` ASM):
  16. `gemv_q4_split_v14` (persistent grid).
  17. `gemv_q4_split_v15` (`v15_repack`: single-stream `1152 B` `[1024 B qs][128 B scales]`, 4-slot / 3-ahead, 62 VGPRs).
  18. `gemv_q4_split_v16a` (`v16a_pipe3`: 3-slot / 2-ahead on `v15`, `vmcnt(6)`, 53 VGPRs) & `gemv_q4_split_v16b` (`v16b_pipe5`: 5-slot / 4-ahead on `v15`, `vmcnt(12)`, 71 VGPRs) — silicon-verified on `strix`: `v15_repack` (4-slot, 62 VGPRs) beat both (`232.4` vs `232.2` / `231.7` GB/s).
- 19. `gemv_q4_split_v17a` (`v17a_pipe_lds`: 4-deep pipelined LDS `x` fill + pre-barrier 4-slot weight prologue overlap) & `gemv_q4_split_v17b` (`v17b_branchless`: `v17a` + branchless steady-state `vmcnt(9)` loop + separate 4-slot drain, 62 VGPRs, CU mode, `slc`). Silicon-verified: **`232.7 GB/s` (`98.6%` of `236.0 GB/s` ceiling)** on cold-MALL `[8192×8192] × 12`, and **`+14.7%` (`0.0160 → 0.0139 ms`)** on warm `[512×8192]`.
-* `kernels.hsaco` — Pre-assembled `elf64-amdgpu` GPU binary (`gfx1151`, built with LLVM 23.1.3 `llvm-mc` + `ld.lld`).
+ 19. `gemv_q4_split_v17a` (`v17a_pipe_lds`: 4-deep pipelined LDS `x` fill + pre-barrier 4-slot weight prologue overlap) & `gemv_q4_split_v17b` (`v17b_branchless`: `v17a` + branchless steady-state `vmcnt(9)` loop + separate 4-slot drain, 62 VGPRs, CU mode, `slc`). Silicon-verified on cold-MALL `[8192×8192] × 12`: `v17b` at `R=2` (1024 WGs) hits `232.7 GB/s` (`98.6%`), while **`v17b_r1_2048wg` (`R=1`, 2048 WGs)** hits **`237.7 GB/s` (`med 237.4 GB/s`, `100.7%` of `bw_read_cu_deep`, `92.9%` of 256 GB/s LPDDR5X-8000 pin BW)** because all 4 slots of a `K=8192` row are issued in flight before `s_barrier` (`s14=4`, `s15=0`) and drained straight-line across 2048 fine-grained WGs.
+ 20. `gemv_q4_split_v18` (`v18_contig`): persistent contiguous-row-slice kernel on the `1152 B` repacked layout (`80`/`160`/`320` WGs). Verified `1.9e-06` accuracy (`215.6–219.6 GB/s`), proving even contiguous persistent grids trail fine-grained 2048-WG hardware scheduling on `gfx1151`.
+* `kernels.hsaco` — Pre-assembled `elf64-amdgpu` GPU binary (`gfx1151`, built with `llvm-mc` + `ld.lld`).
 * `bench.c` — Standalone C11 host runner (`dlopen`s `libamdhip64.so` at runtime; no ROCm headers needed to compile).
 * `Makefile` — Local build / disassembly / CPU self-test targets.
 

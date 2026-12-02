@@ -505,7 +505,14 @@ static uint32_t variant_grid_x(const VariantBench* v, uint32_t M) {
 static void launch_gemv_variant(const VariantBench* v, uint32_t grid_x,
                                 uint64_t qs, uint64_t scales,
                                 uint64_t x, uint64_t y, uint32_t K, uint32_t M) {
-    if (v->rows_per_wave > 0) {
+    if (v->fixed_grid_x > 0) {
+        uint32_t total_waves = grid_x * (v->block_x / 32u);
+        uint32_t base = M / total_waves;
+        uint32_t rem  = M % total_waves;
+        GemvQ4RArgs a = { .qs = qs, .scales = scales, .x = x, .y = y, .K = K, .M = M,
+                          .R = (base & 0xffffu) | (rem << 16) };
+        launch_kernel(v->fn, grid_x, v->block_x, &a, sizeof(a));
+    } else if (v->rows_per_wave > 0) {
         GemvQ4RArgs a = { .qs = qs, .scales = scales, .x = x, .y = y, .K = K, .M = M, .R = v->rows_per_wave };
         launch_kernel(v->fn, grid_x, v->block_x, &a, sizeof(a));
     } else {
@@ -581,7 +588,7 @@ static double time_gemv_round(const VariantBench* v,
 //   smoke=0: M=8192, K=8192 x 12 rotating matrices (432 MiB pool, cold MALL)
 // ---------------------------------------------------------------------------
 static void bench_gemv_q4_ab(hipFunction_t fn_v0, hipFunction_t fn_v15,
-                             hipFunction_t fn_v17a, hipFunction_t fn_v17b,
+                             hipFunction_t fn_v17b, hipFunction_t fn_v18,
                              double ceiling_gbps, int smoke) {
     const uint32_t M        = smoke ? 512  : 8192;
     const uint32_t K        = 8192;
@@ -625,13 +632,15 @@ static void bench_gemv_q4_ab(hipFunction_t fn_v0, hipFunction_t fn_v15,
         }
     }
 
-    VariantBench vars[4] = {
-        { .name = "v0_baseline",     .fn = fn_v0,   .rows_per_wg = 4, .block_x = 128, .rows_per_wave = 0, .fixed_grid_x = 0, .use_packed = 0 },
-        { .name = "v15_repack",      .fn = fn_v15,  .rows_per_wg = 8, .block_x = 128, .rows_per_wave = 2, .fixed_grid_x = 0, .use_packed = 1 },
-        { .name = "v17a_pipe_lds",   .fn = fn_v17a, .rows_per_wg = 8, .block_x = 128, .rows_per_wave = 2, .fixed_grid_x = 0, .use_packed = 1 },
-        { .name = "v17b_branchless", .fn = fn_v17b, .rows_per_wg = 8, .block_x = 128, .rows_per_wave = 2, .fixed_grid_x = 0, .use_packed = 1 },
+    VariantBench vars[6] = {
+        { .name = "v0_baseline",     .fn = fn_v0,   .rows_per_wg = 4,  .block_x = 128, .rows_per_wave = 0, .fixed_grid_x = 0,   .use_packed = 0 },
+        { .name = "v15_repack",      .fn = fn_v15,  .rows_per_wg = 8,  .block_x = 128, .rows_per_wave = 2, .fixed_grid_x = 0,   .use_packed = 1 },
+        { .name = "v17b_r1_2048wg",  .fn = fn_v17b, .rows_per_wg = 4,  .block_x = 128, .rows_per_wave = 1, .fixed_grid_x = 0,   .use_packed = 1 },
+        { .name = "v17b_r2_1024wg",  .fn = fn_v17b, .rows_per_wg = 8,  .block_x = 128, .rows_per_wave = 2, .fixed_grid_x = 0,   .use_packed = 1 },
+        { .name = "v17b_r4_512wg",   .fn = fn_v17b, .rows_per_wg = 16, .block_x = 128, .rows_per_wave = 4, .fixed_grid_x = 0,   .use_packed = 1 },
+        { .name = "v18c_contig_320", .fn = fn_v18,  .rows_per_wg = 8,  .block_x = 128, .rows_per_wave = 0, .fixed_grid_x = 320, .use_packed = 1 },
     };
-    const int n_vars = 4;
+    const int n_vars = 6;
 
     // Correctness gate for every variant first
     for (int v = 0; v < n_vars; v++) {
@@ -689,12 +698,15 @@ static void bench_gemv_q4_ab(hipFunction_t fn_v0, hipFunction_t fn_v15,
                vars[v].min_ms, vars[v].max_gbps, vars[v].max_pct_ceiling, vars[v].max_abs_err);
     }
     if (!smoke && vars[0].max_gbps > 0.0 && vars[1].max_gbps > 0.0) {
-        int best_v16 = (vars[3].max_gbps > vars[2].max_gbps) ? 3 : 2;
+        int best = 2;
+        for (int i = 3; i < n_vars; i++) {
+            if (vars[i].max_gbps > vars[best].max_gbps) best = i;
+        }
         printf("%s vs v15_repack (fast/min-ms): %.3fx (%.1f -> %.1f GB/s, %+.1f pp ceiling) | vs v0: %.2fx (implied ~%.1f tok/s @ 7 GB active)\n",
-               vars[best_v16].name, vars[best_v16].max_gbps / vars[1].max_gbps,
-               vars[1].max_gbps, vars[best_v16].max_gbps,
-               vars[best_v16].max_pct_ceiling - vars[1].max_pct_ceiling,
-               vars[best_v16].max_gbps / vars[0].max_gbps, vars[best_v16].max_gbps / 7.0);
+               vars[best].name, vars[best].max_gbps / vars[1].max_gbps,
+               vars[1].max_gbps, vars[best].max_gbps,
+               vars[best].max_pct_ceiling - vars[1].max_pct_ceiling,
+               vars[best].max_gbps / vars[0].max_gbps, vars[best].max_gbps / 7.0);
     }
 
     HIP_CHECK(hip.event_destroy(ev0));
@@ -744,17 +756,17 @@ int main(int argc, char** argv) {
     HIP_CHECK(hip.module_load(&mod, hsaco_path));
 
     hipFunction_t fn_bw = NULL, fn_bw_slc = NULL, fn_bw_cu_deep = NULL;
-    hipFunction_t fn_v0 = NULL, fn_v15 = NULL, fn_v17a = NULL, fn_v17b = NULL;
+    hipFunction_t fn_v0 = NULL, fn_v15 = NULL, fn_v17b = NULL, fn_v18 = NULL;
     HIP_CHECK(hip.module_get_func(&fn_bw,         mod, "bw_read_f32x4"));
     HIP_CHECK(hip.module_get_func(&fn_bw_slc,     mod, "bw_read_f32x4_slc"));
     HIP_CHECK(hip.module_get_func(&fn_bw_cu_deep, mod, "bw_read_cu_deep"));
     HIP_CHECK(hip.module_get_func(&fn_v0,         mod, "gemv_q4_split"));
     HIP_CHECK(hip.module_get_func(&fn_v15,        mod, "gemv_q4_split_v15"));
-    HIP_CHECK(hip.module_get_func(&fn_v17a,       mod, "gemv_q4_split_v17a"));
     HIP_CHECK(hip.module_get_func(&fn_v17b,       mod, "gemv_q4_split_v17b"));
+    HIP_CHECK(hip.module_get_func(&fn_v18,        mod, "gemv_q4_split_v18"));
 
     double ceiling_gbps = bench_raw_bandwidth(fn_bw, fn_bw_slc, fn_bw_cu_deep, smoke);
-    bench_gemv_q4_ab(fn_v0, fn_v15, fn_v17a, fn_v17b, ceiling_gbps, smoke);
+    bench_gemv_q4_ab(fn_v0, fn_v15, fn_v17b, fn_v18, ceiling_gbps, smoke);
 
     HIP_CHECK(hip.module_unload(mod));
     return 0;
