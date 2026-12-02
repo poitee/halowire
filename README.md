@@ -1,33 +1,55 @@
 # halowire
 
-Hand-written **AMD RDNA 3.5 (`gfx1151` / Strix Halo / Radeon 8060S)** AMDGPU ISA Q4_0 GEMV and LPDDR5X roofline microbenchmark — pushing single-token quantized matvec right onto the LPDDR5X wire (**237.7 GB/s**, **100.7%** of the measured **236.0 GB/s** `bw_read_cu_deep` probe, **92.9%** of theoretical 256 GB/s LPDDR5X-8000 pin bandwidth, `max_abs_err = 1.9e-06`).
+Hand-written **AMD RDNA 3.5 (`gfx1151` / Strix Halo / Radeon 8060S)** AMDGPU ISA Q4_0 GEMV and LPDDR5X roofline microbenchmark — pushing both raw reads (**244.7 GB/s**, **95.6%** of theoretical 256 GB/s LPDDR5X-8000 pin bandwidth) and single-token quantized Q4_0 GEMV (**243.7 GB/s**, **99.6%** of the 244.7 GB/s silicon ceiling, **95.2%** of 256 GB/s pin bandwidth, `max_abs_err = 1.9e-06`) right onto the physical LPDDR5X refresh limit.
 
 ## Measured Silicon Hillclimb (`gfx1151`, Radeon 8060S, 40 CUs, Cold MALL `[8192×8192] × 12 = 432 MiB`)
 
-| Version | Key Change | Min ms / matvec | GB/s | % of 236 GB/s | Max abs err | Result |
+| Version | Key Change | Min ms / matvec | GB/s | % of 244.7 raw / 256 pin | Max abs err | Result |
 |---|---|---:|---:|---:|---:|---|
-| `v0_baseline` | 1 row/wave, 4w/WG, `vmcnt(0)` | `0.3020` | `124.9` | `52.9%` | `1.9e-06` | Baseline (`~17.8 tok/s @ 7 GB`) |
-| `v2_swpipe3` | 3-slot (2-ahead) software pipeline, `vmcnt(2)` | `0.2810` | `134.5` | `57.0%` | `1.9e-06` | Accepted (`+7.7%`) |
-| `v3_lds_x` | 32 KiB XOR-swizzled fp32 LDS `x` + 8w/WG (`ds_load_b128`) | `0.2290` | `165.0` | `69.9%` | `1.9e-06` | Accepted (`+22.7%`) |
-| `v4_2blk_lds` | 2 consecutive Q4 blocks/lane (`2× b128` qs + `1× b32` scales) | `0.2087` | `180.9` | `76.7%` | `1.9e-06` | Accepted (`+9.6%`) |
-| `v7_r2_lds` | `R=2` sequential contiguous rows/wave reusing LDS `x` | `0.2050` | `184.0` | `78.0%` | `1.9e-06` | Accepted (`+1.7%`) |
-| `v8a_slc` | `slc` streaming cache policy on weight/scale loads | `0.1953` | `193.0` | `81.8%` | `1.9e-06` | Accepted (`+4.9%`) |
-| `v9b_4w_r2` | 4 waves / 128 threads per WG (`R=2`, 1024 WGs) | `0.1862` | `202.6` | `85.8%` | `1.9e-06` | Accepted (`+5.0%`) |
-| `v10d_4w_r2_cu` | CU mode (`WGP_MODE=0`, 2 WGs/CU, local 64 KiB LDS + L0) | `0.1805` | `209.0` | `88.6%` | `1.9e-06` | Accepted (`+3.2%`) |
-| `v12a_pipe4` | 4-slot / 3-ahead prefetch (`vmcnt(9)`, 62 VGPRs) | `0.1740` | `216.7` | `91.8%` | `1.9e-06` | Accepted (`+3.7%`) |
-| `v15_repack` | Single-stream `1152 B` groups (`[1024 B qs][128 B scales]`) | `0.1624` | `232.4` | `98.5%` | `1.9e-06` | Accepted (`1.86×` vs v0) |
-| `v16a_pipe3` | 3-slot (`53` VGPRs, `vmcnt(6)`) on `v15_repack` | `0.1626` | `232.2` | `98.4%` | `1.9e-06` | Tied/slight reg (`-0.1 pp`) |
-| `v16b_pipe5` | 5-slot (`71` VGPRs, `vmcnt(12)`) on `v15_repack` | `0.1629` | `231.7` | `98.2%` | `1.9e-06` | Rejected (`med 0.2441 ms` VMEM pressure) |
-| `v17a_pipe_lds` | 4-deep pipelined LDS `x` fill + pre-barrier 4-slot weight prologue | `0.1624` | `232.4` | `98.5%` | `1.9e-06` | Tied cold MALL; `+3.9%` on warm `[512×8192]` |
-| `v17b_branchless` (`R=2`, 1024 WGs) | `v17a` + branchless steady-state `vmcnt(9)` loop + separate 4-slot drain | `0.1622` | `232.7` | `98.6%` | `1.9e-06` | Accepted (`+14.7%` warm `[512×8192]`: `0.0160→0.0139 ms`) |
-| `v17b_r4_512wg` (`R=4`, 512 WGs) | `v17b` with `R=4` rows/wave (fewer WGs, 4× LDS `x` reuse) | `0.1695` | `222.7` | `94.4%` | `1.9e-06` | Rejected (`-4.3%`: coarser WG tail imbalance) |
-| `v18_contig` (`80/160/320` WGs) | Persistent contiguous row slices on repacked single-stream layout | `0.1719` | `219.6` | `93.1%` | `1.9e-06` | Rejected (`-5.6%`: static grid trails HW WG scheduling) |
-| **`v17b_r1_2048wg` (`R=1`, 2048 WGs)** | **`v17b` with `R=1` (4 rows/WG): all 4 weight slots issued pre-barrier, 0 steady-state loop iters, straight-line 4-slot drain + fine-grained 2048-WG HW scheduling** | **`0.1588`** | **`237.7`** | **`100.7%`** | **`1.9e-06`** | **Best (`1.90×` vs v0; `1.023×` vs `v15_repack`; `92.9%` of 256 GB/s pin BW; `~34.0 tok/s @ 7 GB`)** |
+| `v0_baseline` | 1 row/wave, 4w/WG, `vmcnt(0)` | `0.3016` | `125.2` | `51.2% / 48.9%` | `1.9e-06` | Baseline (`~17.9 tok/s @ 7 GB`) |
+| `v2_swpipe3` | 3-slot (2-ahead) software pipeline, `vmcnt(2)` | `0.2810` | `134.5` | `55.0% / 52.5%` | `1.9e-06` | Accepted (`+7.4%`) |
+| `v3_lds_x` | 32 KiB XOR-swizzled fp32 LDS `x` + 8w/WG (`ds_load_b128`) | `0.2290` | `165.0` | `67.4% / 64.5%` | `1.9e-06` | Accepted (`+22.7%`) |
+| `v4_2blk_lds` | 2 consecutive Q4 blocks/lane (`2× b128` qs + `1× b32` scales) | `0.2087` | `180.9` | `73.9% / 70.7%` | `1.9e-06` | Accepted (`+9.6%`) |
+| `v7_r2_lds` | `R=2` sequential contiguous rows/wave reusing LDS `x` | `0.2050` | `184.0` | `75.2% / 71.9%` | `1.9e-06` | Accepted (`+1.7%`) |
+| `v8a_slc` | `slc` streaming cache policy on weight/scale loads | `0.1953` | `193.0` | `78.9% / 75.4%` | `1.9e-06` | Accepted (`+4.9%`) |
+| `v9b_4w_r2` | 4 waves / 128 threads per WG (`R=2`, 1024 WGs) | `0.1862` | `202.6` | `82.8% / 79.1%` | `1.9e-06` | Accepted (`+5.0%`) |
+| `v10d_4w_r2_cu` | CU mode (`WGP_MODE=0`, 2 WGs/CU, local 64 KiB LDS + L0) | `0.1805` | `209.0` | `85.4% / 81.6%` | `1.9e-06` | Accepted (`+3.2%`) |
+| `v12a_pipe4` | 4-slot / 3-ahead prefetch (`vmcnt(9)`, 62 VGPRs) | `0.1740` | `216.7` | `88.6% / 84.6%` | `1.9e-06` | Accepted (`+3.7%`) |
+| `v15_repack` | Single-stream `1152 B` groups (`[1024 B qs][128 B scales]`) | `0.1626` | `232.2` | `94.9% / 90.7%` | `1.9e-06` | Accepted (`1.85×` vs v0) |
+| `v16a_pipe3` / `v16b_pipe5` | 3-slot (`53` VGPRs) / 5-slot (`71` VGPRs) on `v15_repack` | `0.1626` | `232.2` | `94.9% / 90.7%` | `1.9e-06` | Rejected (`v15` 4-slot stayed fastest) |
+| `v17b_branchless` (`R=2`) | 4-deep pipelined LDS `x` fill + pre-barrier weight prologue + branchless drain | `0.1622` | `232.7` | `95.1% / 90.9%` | `1.9e-06` | Accepted (`+14.7%` warm `[512×8192]`) |
+| `v17b_r1_2048wg` (`R=1`) | `R=1` (2048 WGs, 4 rows/WG): all 4 slots pre-barrier, straight-line drain | `0.1590` | `237.4` | `97.0% / 92.7%` | `1.9e-06` | Accepted (`+4.7 GB/s` vs `R=2`) |
+| `v19c_coal_gds` | Coalesced `[512B blk0][512B blk1][128B sc]` + **`glc dlc slc`** full bypass | `0.1577` | `239.4` | `97.8% / 93.5%` | `1.9e-06` | Accepted (`+2.0 GB/s`; eliminates slow-round cliffs) |
+| `v20a/b/c` (zero-LDS) | Zero-LDS (`0 B`), zero `s_barrier`, L0-cached `x` (`1w/2w/4w`) | `0.1996` | `189.1` | `77.3% / 73.9%` | `1.9e-06` | Rejected (stride-256B `x` causes 32-way L0 contention) |
+| `v22d_4w_fast_cu` | `v19c` + 12+4 deep L2→LDS fill + zero-LDS DPP (`row_shr:4/8` + `readlane 15/31`) | `0.1582` | `238.5` | `97.5% / 93.2%` | `1.9e-06` | Accepted (`+0.5 GB/s` vs `v19c` same-run) |
+| `v23a_9xb128_cu` | Row-packed **`9 × global_load_b128`** `[512B all_scales][8×512B qs]` (`4608 B/row`, zero `b32`, `-25%` VMEM ops) | `0.1574` | `239.9` | `98.0% / 93.7%` | `1.9e-06` | Accepted (`+1.5 GB/s` over `v22d`) |
+| `v24a_9xb128` | `v23a` + bank-conflict-free VOPD (`v_dual_fmac_f32` + `v_dual_add_f32` + `v_dual_mov_b32`, `67` VGPRs) | `0.1563` | `241.6` | `98.7% / 94.4%` | `1.9e-06` | Accepted (`+1.7 GB/s`: cuts exposed Slot-3 compute tail) |
+| `v28a_4w_cu8` | `v24a` + single 16-deep L2 `x` burst (`v[4:67]`), early monotonic `0..4096` 9-weight issue, zero-RAW-stall 4-accum `Q4_V27_WORD`, zero-`lgkm`-stall `V28_SLOT` (`vmcnt(7/6..1/0)`, `72` VGPRs) | `0.1557` | `242.5` | `99.1% / 94.7%` | `1.9e-06` | Accepted (`+0.9 GB/s` over `v24a`) |
+| `v29c_16k_4wg` (`16w/CU`) | `16 KiB` half-LDS (`4 WGs/CU = 16 waves/CU`), `t=0` weight issue | `0.1614` | `233.9` | `95.6% / 91.4%` | `1.9e-06` | Rejected (`16w/CU` thrashes DRAM row buffers) |
+| `v30g_8w_wgp8` (`8w/CU`) | `8w/WG` (1024 WGs, 8 `x` loads/wave, `t=0` weight issue), `WGP_MODE=1` + `64 KiB` LDS cap (`2 WGs/WGP = 8 waves/CU`) | `0.1554` | `242.9` | `99.3% / 94.9%` | `1.9e-06` | Accepted (`+0.4 GB/s`: 2× less L2 traffic, 2 overlapping WGs/WGP) |
+| `v32b..e` (`R=2` rolling) | Zero-bubble rolling `R=2` on `V28_SLOT` (`4/6/8w/CU`) | `0.1583` | `238.4` | `97.4% / 93.1%` | `1.9e-06` | Rejected (`R=1` 2048-WG full 9-load burst wins by `+5.3 GB/s`) |
+| `v34a/b` (`2w/3w/CU`) | `2w/WG` (4096 WGs, `64` thr, `WGP_MODE=1`, `2` & `3` waves/CU) | `0.1627` | `232.0` | `94.8% / 90.6%` | `1.9e-06` | Rejected (`2×` L2 `x` fill exposed below `4w/CU`) |
+| **`v31b_4w_wgp4` (`4w/CU`)** | **`v28a` (`4w/WG`, 2048 WGs, `9×b128`, `glc dlc slc`, `Q4_V27_WORD`, `V28_SLOT`, cached `y` store) + `WGP_MODE=1` + `64 KiB` LDS occupancy cap → `2 WGs/WGP = 4 waves/CU` (`160` active waves across 40 CUs)** | **`0.1549`** | **`243.7`** | **`99.6% / 95.2%`** | **`1.9e-06`** | **Best (`med 243.2`, `1.95×` vs `v0`, `+11.5 GB/s` vs `v15`, `~34.8 tok/s @ 7 GB`)** |
 
-Raw read ceiling probes (`500 MiB`, `gfx1151` ASM):
-- `bw_read_f32x4` (WGP, cached): `~214 GB/s`
-- `bw_read_f32x4_slc` (WGP, `slc`): `~220 GB/s`
-- `bw_read_cu_deep` (CU mode, `slc`, 6-deep rolling `vmcnt(5)`): **`236 GB/s`** (`92.2%` of 256 GB/s LPDDR5X-8000)
+### Raw LPDDR5X-8000 Read Ceiling & Occupancy Law (`500.0 MiB`, `gfx1151` ASM, `0/10` slow)
+
+Capping occupancy via LDS reservation on contiguous per-WG `glc dlc slc` 8-deep rolling `vmcnt(7)` streams revealed a clean occupancy apex on Strix Halo's 256-bit LPDDR5X-8000 bus (`+8.7 GB/s` over the previous `236.0 GB/s` ceiling):
+
+| Raw Read Kernel | Occupancy / Active Waves (40 CUs) | Policy / Mode | Best ms | Max GB/s | Med GB/s | % of 256 GB/s Pin BW |
+|---|---|---|---:|---:|---:|---:|
+| `bw_read_f32x4` | 320 WGs × 8w (strided) | cached, WGP | `2.39` | `219.6` | `212.6` | `85.8%` |
+| `bw_read_f32x4_slc` | 320 WGs × 8w (strided) | `slc`, WGP | `2.41` | `217.4` | `211.5` | `84.9%` |
+| `bw_read_cu_4w` | `32 waves/CU` (`1280` waves, 0 LDS) | `glc dlc slc`, CU | `2.26` | `231.7` | `231.4` | `90.5%` |
+| `bw_read_cu_deep` | `16 waves/CU` (`640` waves, strided) | `slc`, CU | `2.22` | `235.9` | `235.7` | `92.1%` |
+| `bw_read_cu_8wcu` | `8 waves/CU` (`320` waves, 32K LDS) | `glc dlc slc`, CU | `2.17` | `241.3` | `241.2` | `94.3%` |
+| `bw_read_wgp_4wcu` | `4 waves/CU` (`160` waves, 64K LDS) | `glc dlc slc`, WGP | `2.16` | `243.0` | `242.8` | `94.9%` |
+| **`bw_read_wgp_2wcu`** | **`2 waves/CU` (`80` waves, 64K LDS)** | **`glc dlc slc`, WGP** | **`2.14`** | **`244.7`** | **`244.5`** | **`95.6%` ← Apex** |
+| `bw_read_wgp_1wcu` | `1 wave/CU` (`40` waves, 64K LDS) | `glc dlc slc`, WGP | `2.17` | `241.6` | `241.3` | `94.4%` |
+
+Key architectural takeaways proven on `strix`:
+1. **Occupancy throttling beats max occupancy on Strix Halo LPDDR5X:** Reducing concurrent DRAM streams from `32 → 16 → 8 → 4 → 2 waves/CU` monotonically reduces LPDDR5X bank/row-buffer conflicts, lifting raw read bandwidth from `231.7 → 244.7 GB/s` (`95.6%` of wire rate; remaining `4.4%` is DRAM refresh + precharge/activate) and Q4_0 GEMV from `237.6 → 243.7 GB/s` (`4 waves/CU`, `2 WGs/WGP` keeps 2 WGs overlapping `s_barrier` while holding only 40 concurrent row streams open).
+2. **`9 × global_load_b128` row-packed layout (`[512B all_scales][8×512B qs]` = `4608 B/row`, exact `4.500 bpw`, zero `b32`) + `glc dlc slc`:** Eliminates all scalar/short `b32` scale loads (`-25%` VMEM ops) and bypasses L0/L1/L2 cleanly with 100% cache-line-aligned 512 B bursts, while keeping `x` reads and `y` writes normal cached in L2/MALL (making the tiny `32 KiB` `y` store `glc dlc slc` cost `-3.7 GB/s` due to DRAM write-turnaround).
+3. **Compute tail matters at 240+ GB/s:** Zero-RAW-stall 4-accumulator VOPD (`Q4_V27_WORD`) + zero-`lgkm`-stall `V28_SLOT` (early per-block `vmcnt(7/6..1/0)`, fused `s_waitcnt`, LDS loads hidden behind block epilogues) + zero-LDS DPP wave32 reduction (`row_shr:4/8` + `v_readlane_b32 15/31`) added `+2.7 GB/s` above `v23a` (`239.9 → 243.7 GB/s`).
 
 ## Contents
 
@@ -52,6 +74,7 @@ Raw read ceiling probes (`500 MiB`, `gfx1151` ASM):
  18. `gemv_q4_split_v16a` (`v16a_pipe3`: 3-slot / 2-ahead on `v15`, `vmcnt(6)`, 53 VGPRs) & `gemv_q4_split_v16b` (`v16b_pipe5`: 5-slot / 4-ahead on `v15`, `vmcnt(12)`, 71 VGPRs) — silicon-verified on `strix`: `v15_repack` (4-slot, 62 VGPRs) beat both (`232.4` vs `232.2` / `231.7` GB/s).
  19. `gemv_q4_split_v17a` (`v17a_pipe_lds`: 4-deep pipelined LDS `x` fill + pre-barrier 4-slot weight prologue overlap) & `gemv_q4_split_v17b` (`v17b_branchless`: `v17a` + branchless steady-state `vmcnt(9)` loop + separate 4-slot drain, 62 VGPRs, CU mode, `slc`). Silicon-verified on cold-MALL `[8192×8192] × 12`: `v17b` at `R=2` (1024 WGs) hits `232.7 GB/s` (`98.6%`), while **`v17b_r1_2048wg` (`R=1`, 2048 WGs)** hits **`237.7 GB/s` (`med 237.4 GB/s`, `100.7%` of `bw_read_cu_deep`, `92.9%` of 256 GB/s LPDDR5X-8000 pin BW)** because all 4 slots of a `K=8192` row are issued in flight before `s_barrier` (`s14=4`, `s15=0`) and drained straight-line across 2048 fine-grained WGs.
  20. `gemv_q4_split_v18` (`v18_contig`): persistent contiguous-row-slice kernel on the `1152 B` repacked layout (`80`/`160`/`320` WGs). Verified `1.9e-06` accuracy (`215.6–219.6 GB/s`), proving even contiguous persistent grids trail fine-grained 2048-WG hardware scheduling on `gfx1151`.
+ 21. `gemv_q4_split_v19..v34` + `bw_read_cu_8wcu` / `bw_read_wgp_4wcu` / `bw_read_wgp_2wcu` / `bw_read_wgp_1wcu`: Full `v19 → v34` hillclimb adding coalesced `9 × global_load_b128` row-packing (`[512B all_scales][8×512B qs]`), `glc dlc slc` bypass, zero-LDS DPP wave32 reduction, 16-deep L2 `x` burst with early monotonic weight issue, 4-accumulator zero-RAW-stall VOPD (`Q4_V27_WORD`), zero-`lgkm`-stall `V28_SLOT`, and LDS-capped WGP occupancy sweeping (`32 → 16 → 12 → 8 → 6 → 4 → 2 → 1 waves/CU`). Peaks at **`bw_read_wgp_2wcu` (`244.7 GB/s`, `95.6%` pin BW)** and **`gemv_q4_split_v31b` (`243.7 GB/s`, `med 243.2 GB/s`, `99.6%` raw ceiling / `95.2%` pin BW, `max_abs_err = 1.907e-06`)**.
 * `kernels.hsaco` — Pre-assembled `elf64-amdgpu` GPU binary (`gfx1151`, built with `llvm-mc` + `ld.lld`).
 * `bench.c` — Standalone C11 host runner (`dlopen`s `libamdhip64.so` at runtime; no ROCm headers needed to compile).
 * `Makefile` — Local build / disassembly / CPU self-test targets.

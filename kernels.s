@@ -3855,7 +3855,7 @@ gemv_q4_split_v13a:
 		.amdhsa_system_sgpr_workgroup_id_z 0
 		.amdhsa_system_sgpr_workgroup_info 0
 		.amdhsa_system_vgpr_workitem_id 0
-		.amdhsa_next_free_vgpr 71
+		.amdhsa_next_free_vgpr 72
 		.amdhsa_next_free_sgpr 24
 		.amdhsa_reserve_vcc 1
 		.amdhsa_float_round_mode_32 0
@@ -4988,7 +4988,7 @@ gemv_q4_split_v16b:
 		.amdhsa_system_sgpr_workgroup_id_z 0
 		.amdhsa_system_sgpr_workgroup_info 0
 		.amdhsa_system_vgpr_workitem_id 0
-		.amdhsa_next_free_vgpr 71
+		.amdhsa_next_free_vgpr 72
 		.amdhsa_next_free_sgpr 24
 		.amdhsa_reserve_vcc 1
 		.amdhsa_float_round_mode_32 0
@@ -5758,6 +5758,6729 @@ gemv_q4_split_v18:
 		.amdhsa_ieee_mode 1
 		.amdhsa_fp16_overflow 0
 		.amdhsa_workgroup_processor_mode 0
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+
+// ============================================================================
+// Kernels 28-30 (v19a/b/c): Coalesced [512B blk0][512B blk1][128B scales]
+//   Specialized R=1 (K=8192, 4 slots/row), 4w/128 thr, 2048 WGs, 32 KiB LDS x,
+//   CU mode (WGP_MODE=0), zero R-loop / row-end branches, cache policy sweep
+//   (v19a=slc, v19b=glc slc, v19c=glc dlc slc).
+// ============================================================================
+.macro V19_DRAIN_SLOT vmc, is_last, qa0, qa1, qa2, qa3, qb0, qb1, qb2, qb3, sc
+	s_waitcnt          vmcnt(\vmc)
+	s_waitcnt          lgkmcnt(0)
+
+	// Block 0 (2*l)
+	v_mov_b32_e32      v57, 0
+	v_mov_b32_e32      v58, 0
+
+	Q4_ACCUM_WORD_REGS v57, v58, v59, \qa0, v40, v41, v42, v43, v44, v45, v46, v47
+	V12_LOAD_X_PAIR    v59, 40, 43, 44, 47, 64, 80
+
+	Q4_ACCUM_WORD_REGS v57, v58, v59, \qa1, v48, v49, v50, v51, v52, v53, v54, v55
+	s_waitcnt          lgkmcnt(0)
+	V12_LOAD_X_PAIR    v59, 48, 51, 52, 55, 96, 112
+
+	Q4_ACCUM_WORD_REGS v57, v58, v59, \qa2, v40, v41, v42, v43, v44, v45, v46, v47
+
+	v_xor_b32_e32      v3, 0x90, v3
+	V12_LOAD_X_PAIR    v59, 40, 43, 44, 47, 0, 16
+	s_waitcnt          lgkmcnt(2)
+
+	Q4_ACCUM_WORD_REGS v57, v58, v59, \qa3, v48, v49, v50, v51, v52, v53, v54, v55
+	v_cvt_f32_f16_e32  v60, \sc\().l
+	v_fma_f32          v57, s16, v58, v57
+	v_fma_f32          v56, v60, v57, v56
+
+	V12_LOAD_X_PAIR    v59, 48, 51, 52, 55, 32, 48
+	s_waitcnt          lgkmcnt(0)
+
+	// Block 1 (2*l + 1)
+	v_mov_b32_e32      v57, 0
+	v_mov_b32_e32      v58, 0
+
+	Q4_ACCUM_WORD_REGS v57, v58, v59, \qb0, v40, v41, v42, v43, v44, v45, v46, v47
+	V12_LOAD_X_PAIR    v59, 40, 43, 44, 47, 64, 80
+
+	Q4_ACCUM_WORD_REGS v57, v58, v59, \qb1, v48, v49, v50, v51, v52, v53, v54, v55
+	s_waitcnt          lgkmcnt(0)
+	V12_LOAD_X_PAIR    v59, 48, 51, 52, 55, 96, 112
+
+	Q4_ACCUM_WORD_REGS v57, v58, v59, \qb2, v40, v41, v42, v43, v44, v45, v46, v47
+
+.if \is_last == 0
+	v_xor_b32_e32      v3, 0x90, v3
+	v_add_nc_u32_e32   v3, 8192, v3
+	V12_LOAD_X_PAIR    v59, 40, 43, 44, 47, 0, 16
+	s_waitcnt          lgkmcnt(2)
+.else
+	s_waitcnt          lgkmcnt(0)
+.endif
+
+	Q4_ACCUM_WORD_REGS v57, v58, v59, \qb3, v48, v49, v50, v51, v52, v53, v54, v55
+	v_cvt_f32_f16_e32  v60, \sc\().h
+	v_fma_f32          v57, s16, v58, v57
+	v_fma_f32          v56, v60, v57, v56
+
+.if \is_last == 0
+	V12_LOAD_X_PAIR    v59, 48, 51, 52, 55, 32, 48
+.endif
+.endm
+
+.macro DEFINE_V19_COAL_LDS kname, cpol
+	.text
+	.protected \kname
+	.globl     \kname
+	.p2align   8
+	.type      \kname,@function
+\kname:
+	s_load_b128        s[4:7],   s[0:1], 0x0
+	s_load_b128        s[8:11],  s[0:1], 0x10
+	s_load_b64         s[12:13], s[0:1], 0x20
+
+	v_lshrrev_b32_e32  v1, 5, v0
+	v_lshl_add_u32     v1, s2, 2, v1
+	v_readfirstlane_b32 s3, v1
+	v_lshlrev_b32_e32  v1, 4, v0
+
+	s_waitcnt          lgkmcnt(0)
+	s_lshr_b32         s14, s12, 11
+
+.L\kname\()_lds_fill:
+	global_load_b128   v[40:43], v1, s[8:9]
+	global_load_b128   v[44:47], v1, s[8:9] offset:2048
+	v_add_nc_u32_e32   v58, 4096, v1
+	global_load_b128   v[48:51], v58, s[8:9]
+	global_load_b128   v[52:55], v58, s[8:9] offset:2048
+
+	v_lshrrev_b32_e32  v2, 7, v1
+	v_lshrrev_b32_e32  v59, 10, v1
+	v_xor_b32_e32      v2, v2, v59
+	v_and_b32_e32      v2, 7, v2
+	v_lshlrev_b32_e32  v2, 4, v2
+	v_xor_b32_e32      v2, v1, v2
+	v_xor_b32_e32      v56, 0x20, v2
+	v_xor_b32_e32      v57, 0x40, v2
+	v_xor_b32_e32      v58, 0x60, v2
+
+	s_waitcnt          vmcnt(3)
+	ds_store_b128      v2,  v[40:43]
+	s_waitcnt          vmcnt(2)
+	ds_store_b128      v56, v[44:47] offset:2048
+	s_waitcnt          vmcnt(1)
+	ds_store_b128      v57, v[48:51] offset:4096
+	s_waitcnt          vmcnt(0)
+	ds_store_b128      v58, v[52:55] offset:6144
+
+	v_add_nc_u32_e32   v1, 8192, v1
+	s_sub_u32          s14, s14, 1
+	s_cmp_gt_u32       s14, 0
+	s_cbranch_scc1     .L\kname\()_lds_fill
+
+	v_and_b32_e32      v0, 31, v0
+	v_lshlrev_b32_e32  v1, 4, v0
+	v_lshlrev_b32_e32  v2, 2, v0
+	v_lshlrev_b32_e32  v3, 8, v0
+	v_lshrrev_b32_e32  v59, 7, v3
+	v_lshrrev_b32_e32  v60, 10, v3
+	v_xor_b32_e32      v59, v59, v60
+	v_and_b32_e32      v59, 7, v59
+	v_lshlrev_b32_e32  v59, 4, v59
+	v_or_b32_e32       v3, v3, v59
+
+	v_mov_b32_e32      v56, 0
+	s_mov_b32          s16, 0xc1000000
+
+	// row_bytes = (K>>1) + (K>>4) = 4608 for K=8192
+	s_lshr_b32         s14, s12, 1
+	s_lshr_b32         s15, s12, 4
+	s_add_u32          s14, s14, s15
+	s_mul_i32          s17, s3, s14
+	s_mul_hi_u32       s18, s3, s14
+	s_add_u32          s4, s4, s17
+	s_addc_u32         s5, s5, s18
+
+	// Issue ALL 4 slots (12 full-cache-line coalesced loads) BEFORE s_barrier
+	global_load_b128   v[4:7],   v1, s[4:5] \cpol
+	global_load_b128   v[8:11],  v1, s[4:5] offset:512 \cpol
+	global_load_b32    v12,      v2, s[4:5] offset:1024 \cpol
+
+	global_load_b128   v[13:16], v1, s[4:5] offset:1152 \cpol
+	global_load_b128   v[17:20], v1, s[4:5] offset:1664 \cpol
+	global_load_b32    v21,      v2, s[4:5] offset:2176 \cpol
+
+	global_load_b128   v[22:25], v1, s[4:5] offset:2304 \cpol
+	global_load_b128   v[26:29], v1, s[4:5] offset:2816 \cpol
+	global_load_b32    v30,      v2, s[4:5] offset:3328 \cpol
+
+	v_add_nc_u32_e32   v1, 3456, v1
+	v_add_nc_u32_e32   v2, 3456, v2
+	global_load_b128   v[31:34], v1, s[4:5] \cpol
+	global_load_b128   v[35:38], v1, s[4:5] offset:512 \cpol
+	global_load_b32    v39,      v2, s[4:5] offset:1024 \cpol
+
+	s_waitcnt          lgkmcnt(0)
+	s_barrier
+
+	V12_LOAD_X_PAIR    v59, 40, 43, 44, 47, 0, 16
+	V12_LOAD_X_PAIR    v59, 48, 51, 52, 55, 32, 48
+
+	V19_DRAIN_SLOT 9, 0, v4,  v5,  v6,  v7,  v8,  v9,  v10, v11, v12
+	V19_DRAIN_SLOT 6, 0, v13, v14, v15, v16, v17, v18, v19, v20, v21
+	V19_DRAIN_SLOT 3, 0, v22, v23, v24, v25, v26, v27, v28, v29, v30
+	V19_DRAIN_SLOT 0, 1, v31, v32, v33, v34, v35, v36, v37, v38, v39
+
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,16)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,8)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,4)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,2)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,1)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+
+	v_cmpx_eq_u32_e32  0, v0
+	s_cbranch_execz    .L\kname\()_done
+	s_lshl_b32         s18, s3, 2
+	v_mov_b32_e32      v59, s18
+	global_store_b32   v59, v56, s[10:11]
+.L\kname\()_done:
+	s_endpgm
+.L\kname\()_end:
+	.size \kname, .L\kname\()_end - \kname
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel \kname
+		.amdhsa_group_segment_fixed_size 32768
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 40
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 61
+		.amdhsa_next_free_sgpr 24
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode 0
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+.endm
+
+DEFINE_V19_COAL_LDS gemv_q4_split_v19a, "slc"
+DEFINE_V19_COAL_LDS gemv_q4_split_v19b, "glc slc"
+DEFINE_V19_COAL_LDS gemv_q4_split_v19c, "glc dlc slc"
+
+// ============================================================================
+// Kernels 31-33 (v20a/b/c): ZERO-LDS, ZERO-BARRIER, CU-mode, coalesced
+//   [512B blk0][512B blk1][128B scales], glc slc weights (L0 kept 100% pure
+//   for 32 KiB x), 61 VGPRs -> up to 24+ waves/CU hiding DRAM latency across
+//   independent waves (v20a=4w/2048wg, v20b=1w/8192wg, v20c=2w/4096wg).
+// ============================================================================
+.macro V20_SLOT_NOLDS is_last, qa0, qa1, qa2, qa3, qb0, qb1, qb2, qb3, sc
+	// Entry: v[40:47] = x[0..7], v[48:55] = x[8..15] in flight (vmcnt <= 4)
+	s_waitcnt          vmcnt(2)
+	v_mov_b32_e32      v57, 0
+	v_mov_b32_e32      v58, 0
+	Q4_ACCUM_WORD_REGS v57, v58, v59, \qa0, v40, v41, v42, v43, v44, v45, v46, v47
+	global_load_b128   v[40:43], v3, s[8:9] offset:64
+	global_load_b128   v[44:47], v3, s[8:9] offset:80
+
+	s_waitcnt          vmcnt(2)
+	Q4_ACCUM_WORD_REGS v57, v58, v59, \qa1, v48, v49, v50, v51, v52, v53, v54, v55
+	global_load_b128   v[48:51], v3, s[8:9] offset:96
+	global_load_b128   v[52:55], v3, s[8:9] offset:112
+
+	s_waitcnt          vmcnt(2)
+	Q4_ACCUM_WORD_REGS v57, v58, v59, \qa2, v40, v41, v42, v43, v44, v45, v46, v47
+	global_load_b128   v[40:43], v3, s[8:9] offset:128
+	global_load_b128   v[44:47], v3, s[8:9] offset:144
+
+	s_waitcnt          vmcnt(2)
+	Q4_ACCUM_WORD_REGS v57, v58, v59, \qa3, v48, v49, v50, v51, v52, v53, v54, v55
+	v_cvt_f32_f16_e32  v60, \sc\().l
+	v_fma_f32          v57, s16, v58, v57
+	v_fma_f32          v56, v60, v57, v56
+	global_load_b128   v[48:51], v3, s[8:9] offset:160
+	global_load_b128   v[52:55], v3, s[8:9] offset:176
+
+	// Block 1 (2*l + 1)
+	s_waitcnt          vmcnt(2)
+	v_mov_b32_e32      v57, 0
+	v_mov_b32_e32      v58, 0
+	Q4_ACCUM_WORD_REGS v57, v58, v59, \qb0, v40, v41, v42, v43, v44, v45, v46, v47
+	global_load_b128   v[40:43], v3, s[8:9] offset:192
+	global_load_b128   v[44:47], v3, s[8:9] offset:208
+
+	s_waitcnt          vmcnt(2)
+	Q4_ACCUM_WORD_REGS v57, v58, v59, \qb1, v48, v49, v50, v51, v52, v53, v54, v55
+	global_load_b128   v[48:51], v3, s[8:9] offset:224
+	global_load_b128   v[52:55], v3, s[8:9] offset:240
+
+	s_waitcnt          vmcnt(2)
+	Q4_ACCUM_WORD_REGS v57, v58, v59, \qb2, v40, v41, v42, v43, v44, v45, v46, v47
+
+.if \is_last == 0
+	v_add_nc_u32_e32   v3, 8192, v3
+	global_load_b128   v[40:43], v3, s[8:9]
+	global_load_b128   v[44:47], v3, s[8:9] offset:16
+	s_waitcnt          vmcnt(2)
+.else
+	s_waitcnt          vmcnt(0)
+.endif
+
+	Q4_ACCUM_WORD_REGS v57, v58, v59, \qb3, v48, v49, v50, v51, v52, v53, v54, v55
+	v_cvt_f32_f16_e32  v60, \sc\().h
+	v_fma_f32          v57, s16, v58, v57
+	v_fma_f32          v56, v60, v57, v56
+
+.if \is_last == 0
+	global_load_b128   v[48:51], v3, s[8:9] offset:32
+	global_load_b128   v[52:55], v3, s[8:9] offset:48
+.endif
+.endm
+
+.macro DEFINE_V20_NOLDS kname, wave_shift, cpol
+	.text
+	.protected \kname
+	.globl     \kname
+	.p2align   8
+	.type      \kname,@function
+\kname:
+	s_load_b128        s[4:7],   s[0:1], 0x0
+	s_load_b128        s[8:11],  s[0:1], 0x10
+	s_load_b64         s[12:13], s[0:1], 0x20
+
+.if \wave_shift == 0
+	s_mov_b32          s3, s2
+.else
+	v_lshrrev_b32_e32  v1, 5, v0
+	v_lshl_add_u32     v1, s2, \wave_shift, v1
+	v_readfirstlane_b32 s3, v1
+	v_and_b32_e32      v0, 31, v0
+.endif
+
+	v_lshlrev_b32_e32  v1, 4, v0
+	v_lshlrev_b32_e32  v2, 2, v0
+	v_lshlrev_b32_e32  v3, 8, v0
+	v_mov_b32_e32      v56, 0
+	s_mov_b32          s16, 0xc1000000
+
+	s_waitcnt          lgkmcnt(0)
+	s_lshr_b32         s14, s12, 1
+	s_lshr_b32         s15, s12, 4
+	s_add_u32          s14, s14, s15
+	s_mul_i32          s17, s3, s14
+	s_mul_hi_u32       s18, s3, s14
+	s_add_u32          s4, s4, s17
+	s_addc_u32         s5, s5, s18
+
+	// Fire ALL 12 coalesced weight+scale loads IMMEDIATELY (zero LDS fill, zero barrier!)
+	global_load_b128   v[4:7],   v1, s[4:5] \cpol
+	global_load_b128   v[8:11],  v1, s[4:5] offset:512 \cpol
+	global_load_b32    v12,      v2, s[4:5] offset:1024 \cpol
+
+	global_load_b128   v[13:16], v1, s[4:5] offset:1152 \cpol
+	global_load_b128   v[17:20], v1, s[4:5] offset:1664 \cpol
+	global_load_b32    v21,      v2, s[4:5] offset:2176 \cpol
+
+	global_load_b128   v[22:25], v1, s[4:5] offset:2304 \cpol
+	global_load_b128   v[26:29], v1, s[4:5] offset:2816 \cpol
+	global_load_b32    v30,      v2, s[4:5] offset:3328 \cpol
+
+	v_add_nc_u32_e32   v1, 3456, v1
+	v_add_nc_u32_e32   v2, 3456, v2
+	global_load_b128   v[31:34], v1, s[4:5] \cpol
+	global_load_b128   v[35:38], v1, s[4:5] offset:512 \cpol
+	global_load_b32    v39,      v2, s[4:5] offset:1024 \cpol
+
+	s_waitcnt          vmcnt(0)
+
+	// Prefetch slot 0 x[0..15] from L0/L1/L2 (cached!)
+	global_load_b128   v[40:43], v3, s[8:9]
+	global_load_b128   v[44:47], v3, s[8:9] offset:16
+	global_load_b128   v[48:51], v3, s[8:9] offset:32
+	global_load_b128   v[52:55], v3, s[8:9] offset:48
+
+	V20_SLOT_NOLDS 0, v4,  v5,  v6,  v7,  v8,  v9,  v10, v11, v12
+	V20_SLOT_NOLDS 0, v13, v14, v15, v16, v17, v18, v19, v20, v21
+	V20_SLOT_NOLDS 0, v22, v23, v24, v25, v26, v27, v28, v29, v30
+	V20_SLOT_NOLDS 1, v31, v32, v33, v34, v35, v36, v37, v38, v39
+
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,16)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,8)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,4)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,2)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,1)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+
+	v_cmpx_eq_u32_e32  0, v0
+	s_cbranch_execz    .L\kname\()_done
+	s_lshl_b32         s18, s3, 2
+	v_mov_b32_e32      v59, s18
+	global_store_b32   v59, v56, s[10:11]
+.L\kname\()_done:
+	s_endpgm
+.L\kname\()_end:
+	.size \kname, .L\kname\()_end - \kname
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel \kname
+		.amdhsa_group_segment_fixed_size 0
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 40
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 61
+		.amdhsa_next_free_sgpr 24
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode 0
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+.endm
+
+DEFINE_V20_NOLDS gemv_q4_split_v20a, 2, "glc slc"
+DEFINE_V20_NOLDS gemv_q4_split_v20b, 0, "glc slc"
+DEFINE_V20_NOLDS gemv_q4_split_v20c, 1, "glc slc"
+
+// ============================================================================
+// Kernel 34: bw_read_cu_gds (True LPDDR5X ceiling probe: CU mode + glc dlc slc
+//   + 6-deep rolling vmcnt(5) + contiguous per-WG read slices, zero row-buffer thrash)
+// ============================================================================
+.macro BW_GDS_STEP r0, r1, r2, r3
+	s_waitcnt          vmcnt(5)
+	v_add_f32_e32      v4, v4, v\r0
+	v_add_f32_e32      v5, v5, v\r1
+	v_add_f32_e32      v6, v6, v\r2
+	v_add_f32_e32      v7, v7, v\r3
+	global_load_b128   v[\r0:\r3], v[2:3], off glc dlc slc
+	v_add_co_u32       v2, vcc_lo, s9, v2
+	v_add_co_ci_u32_e64 v3, null, 0, v3, vcc_lo
+.endm
+
+	.text
+	.protected bw_read_cu_gds
+	.globl     bw_read_cu_gds
+	.p2align   8
+	.type      bw_read_cu_gds,@function
+bw_read_cu_gds:
+	s_load_b128        s[4:7], s[0:1], 0x0
+	s_load_b64         s[8:9], s[0:1], 0x10
+
+	v_lshl_add_u32     v1, s2, 8, v0
+	v_mov_b32_e32      v4, 0
+	v_mov_b32_e32      v5, 0
+	v_mov_b32_e32      v6, 0
+	v_mov_b32_e32      v7, 0
+
+	s_waitcnt          lgkmcnt(0)
+	// Contiguous per-WG slice: wg_base = s2 * (iters * 4 * 4096) + v0 * 16
+	// s8 = iters, s9 = 4096 (passed as stride_bytes = 256*16 for contig mode!)
+	s_lshl_b32         s10, s8, 2
+	s_mul_i32          s11, s10, s9
+	s_mul_i32          s12, s2, s11
+	s_mul_hi_u32       s13, s2, s11
+	s_add_u32          s4, s4, s12
+	s_addc_u32         s5, s5, s13
+
+	v_lshlrev_b32_e32  v2, 4, v0
+	v_mov_b32_e32      v3, 0
+	v_add_co_u32       v2, vcc_lo, s4, v2
+	v_add_co_ci_u32_e64 v3, null, s5, v3, vcc_lo
+
+	s_cmp_lt_u32       s10, 6
+	s_cbranch_scc1     .Lbwg_rem_check
+
+	global_load_b128   v[8:11],  v[2:3], off glc dlc slc
+	v_add_co_u32       v2, vcc_lo, s9, v2
+	v_add_co_ci_u32_e64 v3, null, 0, v3, vcc_lo
+	global_load_b128   v[12:15], v[2:3], off glc dlc slc
+	v_add_co_u32       v2, vcc_lo, s9, v2
+	v_add_co_ci_u32_e64 v3, null, 0, v3, vcc_lo
+	global_load_b128   v[16:19], v[2:3], off glc dlc slc
+	v_add_co_u32       v2, vcc_lo, s9, v2
+	v_add_co_ci_u32_e64 v3, null, 0, v3, vcc_lo
+	global_load_b128   v[20:23], v[2:3], off glc dlc slc
+	v_add_co_u32       v2, vcc_lo, s9, v2
+	v_add_co_ci_u32_e64 v3, null, 0, v3, vcc_lo
+	global_load_b128   v[24:27], v[2:3], off glc dlc slc
+	v_add_co_u32       v2, vcc_lo, s9, v2
+	v_add_co_ci_u32_e64 v3, null, 0, v3, vcc_lo
+	global_load_b128   v[28:31], v[2:3], off glc dlc slc
+	v_add_co_u32       v2, vcc_lo, s9, v2
+	v_add_co_ci_u32_e64 v3, null, 0, v3, vcc_lo
+
+	s_sub_u32          s10, s10, 6
+	s_cmp_lt_u32       s10, 6
+	s_cbranch_scc1     .Lbwg_drain6
+
+.Lbwg_loop:
+	BW_GDS_STEP        8,  9,  10, 11
+	BW_GDS_STEP        12, 13, 14, 15
+	BW_GDS_STEP        16, 17, 18, 19
+	BW_GDS_STEP        20, 21, 22, 23
+	BW_GDS_STEP        24, 25, 26, 27
+	BW_GDS_STEP        28, 29, 30, 31
+	s_sub_u32          s10, s10, 6
+	s_cmp_ge_u32       s10, 6
+	s_cbranch_scc1     .Lbwg_loop
+
+.Lbwg_drain6:
+	s_waitcnt          vmcnt(0)
+	v_add_f32_e32      v4, v4, v8
+	v_add_f32_e32      v5, v5, v9
+	v_add_f32_e32      v6, v6, v10
+	v_add_f32_e32      v7, v7, v11
+	v_add_f32_e32      v4, v4, v12
+	v_add_f32_e32      v5, v5, v13
+	v_add_f32_e32      v6, v6, v14
+	v_add_f32_e32      v7, v7, v15
+	v_add_f32_e32      v4, v4, v16
+	v_add_f32_e32      v5, v5, v17
+	v_add_f32_e32      v6, v6, v18
+	v_add_f32_e32      v7, v7, v19
+	v_add_f32_e32      v4, v4, v20
+	v_add_f32_e32      v5, v5, v21
+	v_add_f32_e32      v6, v6, v22
+	v_add_f32_e32      v7, v7, v23
+	v_add_f32_e32      v4, v4, v24
+	v_add_f32_e32      v5, v5, v25
+	v_add_f32_e32      v6, v6, v26
+	v_add_f32_e32      v7, v7, v27
+	v_add_f32_e32      v4, v4, v28
+	v_add_f32_e32      v5, v5, v29
+	v_add_f32_e32      v6, v6, v30
+	v_add_f32_e32      v7, v7, v31
+
+.Lbwg_rem_check:
+	s_cmp_eq_u32       s10, 0
+	s_cbranch_scc1     .Lbwg_epilogue
+.Lbwg_rem_loop:
+	global_load_b128   v[8:11], v[2:3], off glc dlc slc
+	v_add_co_u32       v2, vcc_lo, s9, v2
+	v_add_co_ci_u32_e64 v3, null, 0, v3, vcc_lo
+	s_waitcnt          vmcnt(0)
+	v_add_f32_e32      v4, v4, v8
+	v_add_f32_e32      v5, v5, v9
+	v_add_f32_e32      v6, v6, v10
+	v_add_f32_e32      v7, v7, v11
+	s_sub_u32          s10, s10, 1
+	s_cmp_gt_u32       s10, 0
+	s_cbranch_scc1     .Lbwg_rem_loop
+
+.Lbwg_epilogue:
+	v_add_f32_e32      v4, v4, v5
+	v_add_f32_e32      v6, v6, v7
+	v_add_f32_e32      v4, v4, v6
+	v_lshlrev_b32_e32  v1, 2, v1
+	global_store_b32   v1, v4, s[6:7]
+	s_endpgm
+.Lbwg_end:
+	.size bw_read_cu_gds, .Lbwg_end - bw_read_cu_gds
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel bw_read_cu_gds
+		.amdhsa_group_segment_fixed_size 0
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 24
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 32
+		.amdhsa_next_free_sgpr 16
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode 0
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+
+// ============================================================================
+// Kernels 35-39 (v21a/d/e/f/g): Occupancy + LDS-traffic sweep on v19c_coal_gds
+//   v21a_lds16k_4w : 4w/128 thr, 16 KiB LDS (4 WGs/CU = 16 w/CU!), glc dlc slc, CU
+//   v21d_8w_cu_gds : 8w/256 thr, 32 KiB LDS (2 WGs/CU = 16 w/CU!), 2-pass fill, glc dlc slc, CU
+//   v21e_16w_cu_gds: 16w/512 thr, 32 KiB LDS (2 WGs/CU = 32 w/CU!), 1-pass fill, glc dlc slc, CU
+//   v21f_8w_cu_glc : 8w/256 thr, 32 KiB LDS, glc slc, CU
+//   v21g_8w_wgp_gds: 8w/256 thr, 32 KiB LDS, glc dlc slc, WGP_MODE=1
+// ============================================================================
+	.text
+	.protected gemv_q4_split_v21a
+	.globl     gemv_q4_split_v21a
+	.p2align   8
+	.type      gemv_q4_split_v21a,@function
+gemv_q4_split_v21a:
+	s_load_b128        s[4:7],   s[0:1], 0x0
+	s_load_b128        s[8:11],  s[0:1], 0x10
+	s_load_b64         s[12:13], s[0:1], 0x20
+
+	v_lshrrev_b32_e32  v1, 5, v0
+	v_lshl_add_u32     v1, s2, 2, v1
+	v_readfirstlane_b32 s3, v1
+	v_lshlrev_b32_e32  v1, 4, v0
+	v_mov_b32_e32      v62, v1
+
+	s_waitcnt          lgkmcnt(0)
+
+	// Fill first 16 KiB of x (slots 0 & 1) into LDS[0..16383] (2 unrolled passes)
+	global_load_b128   v[40:43], v1, s[8:9]
+	global_load_b128   v[44:47], v1, s[8:9] offset:2048
+	v_add_nc_u32_e32   v58, 4096, v1
+	global_load_b128   v[48:51], v58, s[8:9]
+	global_load_b128   v[52:55], v58, s[8:9] offset:2048
+
+	v_lshrrev_b32_e32  v2, 7, v1
+	v_lshrrev_b32_e32  v59, 10, v1
+	v_xor_b32_e32      v2, v2, v59
+	v_and_b32_e32      v2, 7, v2
+	v_lshlrev_b32_e32  v2, 4, v2
+	v_xor_b32_e32      v2, v1, v2
+	v_mov_b32_e32      v63, v2
+	v_xor_b32_e32      v56, 0x20, v2
+	v_xor_b32_e32      v57, 0x40, v2
+	v_xor_b32_e32      v58, 0x60, v2
+
+	s_waitcnt          vmcnt(3)
+	ds_store_b128      v2,  v[40:43]
+	s_waitcnt          vmcnt(2)
+	ds_store_b128      v56, v[44:47] offset:2048
+	s_waitcnt          vmcnt(1)
+	ds_store_b128      v57, v[48:51] offset:4096
+	s_waitcnt          vmcnt(0)
+	ds_store_b128      v58, v[52:55] offset:6144
+
+	v_add_nc_u32_e32   v1, 8192, v1
+	global_load_b128   v[40:43], v1, s[8:9]
+	global_load_b128   v[44:47], v1, s[8:9] offset:2048
+	v_add_nc_u32_e32   v59, 4096, v1
+	global_load_b128   v[48:51], v59, s[8:9]
+	global_load_b128   v[52:55], v59, s[8:9] offset:2048
+
+	s_waitcnt          vmcnt(3)
+	ds_store_b128      v2,  v[40:43] offset:8192
+	s_waitcnt          vmcnt(2)
+	ds_store_b128      v56, v[44:47] offset:10240
+	s_waitcnt          vmcnt(1)
+	ds_store_b128      v57, v[48:51] offset:12288
+	s_waitcnt          vmcnt(0)
+	ds_store_b128      v58, v[52:55] offset:14336
+
+	v_and_b32_e32      v0, 31, v0
+	v_lshlrev_b32_e32  v1, 4, v0
+	v_lshlrev_b32_e32  v2, 2, v0
+	v_lshlrev_b32_e32  v3, 8, v0
+	v_lshrrev_b32_e32  v59, 7, v3
+	v_lshrrev_b32_e32  v60, 10, v3
+	v_xor_b32_e32      v59, v59, v60
+	v_and_b32_e32      v59, 7, v59
+	v_lshlrev_b32_e32  v59, 4, v59
+	v_or_b32_e32       v3, v3, v59
+	v_mov_b32_e32      v61, v3
+
+	v_mov_b32_e32      v56, 0
+	s_mov_b32          s16, 0xc1000000
+
+	s_lshr_b32         s14, s12, 1
+	s_lshr_b32         s15, s12, 4
+	s_add_u32          s14, s14, s15
+	s_mul_i32          s17, s3, s14
+	s_mul_hi_u32       s18, s3, s14
+	s_add_u32          s4, s4, s17
+	s_addc_u32         s5, s5, s18
+
+	// Fire ALL 12 weight+scale loads before s_barrier!
+	global_load_b128   v[4:7],   v1, s[4:5] glc dlc slc
+	global_load_b128   v[8:11],  v1, s[4:5] offset:512 glc dlc slc
+	global_load_b32    v12,      v2, s[4:5] offset:1024 glc dlc slc
+
+	global_load_b128   v[13:16], v1, s[4:5] offset:1152 glc dlc slc
+	global_load_b128   v[17:20], v1, s[4:5] offset:1664 glc dlc slc
+	global_load_b32    v21,      v2, s[4:5] offset:2176 glc dlc slc
+
+	global_load_b128   v[22:25], v1, s[4:5] offset:2304 glc dlc slc
+	global_load_b128   v[26:29], v1, s[4:5] offset:2816 glc dlc slc
+	global_load_b32    v30,      v2, s[4:5] offset:3328 glc dlc slc
+
+	v_add_nc_u32_e32   v1, 3456, v1
+	v_add_nc_u32_e32   v2, 3456, v2
+	global_load_b128   v[31:34], v1, s[4:5] glc dlc slc
+	global_load_b128   v[35:38], v1, s[4:5] offset:512 glc dlc slc
+	global_load_b32    v39,      v2, s[4:5] offset:1024 glc dlc slc
+
+	s_waitcnt          lgkmcnt(0)
+	s_barrier
+
+	V12_LOAD_X_PAIR    v59, 40, 43, 44, 47, 0, 16
+	V12_LOAD_X_PAIR    v59, 48, 51, 52, 55, 32, 48
+
+	// Drain slots 0 & 1 using LDS[0..16383]
+	V19_DRAIN_SLOT 9, 0, v4,  v5,  v6,  v7,  v8,  v9,  v10, v11, v12
+	V19_DRAIN_SLOT 6, 1, v13, v14, v15, v16, v17, v18, v19, v20, v21
+
+	// Ensure all waves finished reading LDS[0..16383], then load x[16384..32767]
+	s_barrier
+	v_add_nc_u32_e32   v1, 16384, v62
+	global_load_b128   v[40:43], v1, s[8:9]
+	global_load_b128   v[44:47], v1, s[8:9] offset:2048
+	v_add_nc_u32_e32   v59, 4096, v1
+	global_load_b128   v[48:51], v59, s[8:9]
+	global_load_b128   v[52:55], v59, s[8:9] offset:2048
+
+	v_xor_b32_e32      v57, 0x20, v63
+	v_xor_b32_e32      v58, 0x40, v63
+	v_xor_b32_e32      v60, 0x60, v63
+
+	s_waitcnt          vmcnt(3)
+	ds_store_b128      v63, v[40:43]
+	s_waitcnt          vmcnt(2)
+	ds_store_b128      v57, v[44:47] offset:2048
+	s_waitcnt          vmcnt(1)
+	ds_store_b128      v58, v[48:51] offset:4096
+	s_waitcnt          vmcnt(0)
+	ds_store_b128      v60, v[52:55] offset:6144
+
+	v_add_nc_u32_e32   v1, 8192, v1
+	global_load_b128   v[40:43], v1, s[8:9]
+	global_load_b128   v[44:47], v1, s[8:9] offset:2048
+	v_add_nc_u32_e32   v59, 4096, v1
+	global_load_b128   v[48:51], v59, s[8:9]
+	global_load_b128   v[52:55], v59, s[8:9] offset:2048
+
+	s_waitcnt          vmcnt(3)
+	ds_store_b128      v63, v[40:43] offset:8192
+	s_waitcnt          vmcnt(2)
+	ds_store_b128      v57, v[44:47] offset:10240
+	s_waitcnt          vmcnt(1)
+	ds_store_b128      v58, v[48:51] offset:12288
+	s_waitcnt          vmcnt(0)
+	ds_store_b128      v60, v[52:55] offset:14336
+
+	s_waitcnt          lgkmcnt(0)
+	s_barrier
+
+	v_mov_b32_e32      v3, v61
+	V12_LOAD_X_PAIR    v59, 40, 43, 44, 47, 0, 16
+	V12_LOAD_X_PAIR    v59, 48, 51, 52, 55, 32, 48
+
+	// Drain slots 2 & 3 (weights already in registers!)
+	V19_DRAIN_SLOT 0, 0, v22, v23, v24, v25, v26, v27, v28, v29, v30
+	V19_DRAIN_SLOT 0, 1, v31, v32, v33, v34, v35, v36, v37, v38, v39
+
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,16)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,8)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,4)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,2)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,1)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+
+	v_cmpx_eq_u32_e32  0, v0
+	s_cbranch_execz    .Lv21a_done
+	s_lshl_b32         s18, s3, 2
+	v_mov_b32_e32      v59, s18
+	global_store_b32   v59, v56, s[10:11]
+.Lv21a_done:
+	s_endpgm
+.Lv21a_end:
+	.size gemv_q4_split_v21a, .Lv21a_end - gemv_q4_split_v21a
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel gemv_q4_split_v21a
+		.amdhsa_group_segment_fixed_size 16384
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 40
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 64
+		.amdhsa_next_free_sgpr 24
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode 0
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+
+// ---- Macro for 8w (256 thr, 2-pass fill) and 16w (512 thr, 1-pass fill) ----
+.macro DEFINE_V21_WIDE kname, wave_shift, wgp_mode, cpol
+	.text
+	.protected \kname
+	.globl     \kname
+	.p2align   8
+	.type      \kname,@function
+\kname:
+	s_load_b128        s[4:7],   s[0:1], 0x0
+	s_load_b128        s[8:11],  s[0:1], 0x10
+	s_load_b64         s[12:13], s[0:1], 0x20
+
+	v_lshrrev_b32_e32  v1, 5, v0
+	v_lshl_add_u32     v1, s2, \wave_shift, v1
+	v_readfirstlane_b32 s3, v1
+	v_lshlrev_b32_e32  v1, 4, v0
+
+	s_waitcnt          lgkmcnt(0)
+
+	// Compute swizzled LDS address for v1
+	v_lshrrev_b32_e32  v2, 7, v1
+	v_lshrrev_b32_e32  v59, 10, v1
+	v_xor_b32_e32      v2, v2, v59
+	v_and_b32_e32      v2, 7, v2
+	v_lshlrev_b32_e32  v2, 4, v2
+	v_xor_b32_e32      v2, v1, v2
+
+.if \wave_shift == 3
+	// 8 waves (256 thr): 4096 B/load, 16384 B/pass x 2 unrolled passes = 32 KiB
+	v_xor_b32_e32      v56, 0x40, v2
+	v_add_nc_u32_e32   v57, 4096, v1
+	v_add_nc_u32_e32   v58, 8192, v1
+	v_add_nc_u32_e32   v59, 12288, v1
+	global_load_b128   v[40:43], v1,  s[8:9]
+	global_load_b128   v[44:47], v57, s[8:9]
+	global_load_b128   v[48:51], v58, s[8:9]
+	global_load_b128   v[52:55], v59, s[8:9]
+	s_waitcnt          vmcnt(3)
+	ds_store_b128      v2,  v[40:43]
+	s_waitcnt          vmcnt(2)
+	ds_store_b128      v56, v[44:47] offset:4096
+	s_waitcnt          vmcnt(1)
+	ds_store_b128      v2,  v[48:51] offset:8192
+	s_waitcnt          vmcnt(0)
+	ds_store_b128      v56, v[52:55] offset:12288
+
+	v_add_nc_u32_e32   v1,  16384, v1
+	v_add_nc_u32_e32   v57, 16384, v57
+	v_add_nc_u32_e32   v58, 16384, v58
+	v_add_nc_u32_e32   v59, 16384, v59
+	global_load_b128   v[40:43], v1,  s[8:9]
+	global_load_b128   v[44:47], v57, s[8:9]
+	global_load_b128   v[48:51], v58, s[8:9]
+	global_load_b128   v[52:55], v59, s[8:9]
+	s_waitcnt          vmcnt(3)
+	ds_store_b128      v2,  v[40:43] offset:16384
+	s_waitcnt          vmcnt(2)
+	ds_store_b128      v56, v[44:47] offset:20480
+	s_waitcnt          vmcnt(1)
+	ds_store_b128      v2,  v[48:51] offset:24576
+	s_waitcnt          vmcnt(0)
+	ds_store_b128      v56, v[52:55] offset:28672
+.else
+	// 16 waves (512 thr): 8192 B/load, 1 single unrolled pass = 32 KiB!
+	v_add_nc_u32_e32   v57, 8192,  v1
+	v_add_nc_u32_e32   v58, 16384, v1
+	v_add_nc_u32_e32   v59, 24576, v1
+	global_load_b128   v[40:43], v1,  s[8:9]
+	global_load_b128   v[44:47], v57, s[8:9]
+	global_load_b128   v[48:51], v58, s[8:9]
+	global_load_b128   v[52:55], v59, s[8:9]
+	s_waitcnt          vmcnt(3)
+	ds_store_b128      v2, v[40:43]
+	s_waitcnt          vmcnt(2)
+	ds_store_b128      v2, v[44:47] offset:8192
+	s_waitcnt          vmcnt(1)
+	ds_store_b128      v2, v[48:51] offset:16384
+	s_waitcnt          vmcnt(0)
+	ds_store_b128      v2, v[52:55] offset:24576
+.endif
+
+	v_and_b32_e32      v0, 31, v0
+	v_lshlrev_b32_e32  v1, 4, v0
+	v_lshlrev_b32_e32  v2, 2, v0
+	v_lshlrev_b32_e32  v3, 8, v0
+	v_lshrrev_b32_e32  v59, 7, v3
+	v_lshrrev_b32_e32  v60, 10, v3
+	v_xor_b32_e32      v59, v59, v60
+	v_and_b32_e32      v59, 7, v59
+	v_lshlrev_b32_e32  v59, 4, v59
+	v_or_b32_e32       v3, v3, v59
+
+	v_mov_b32_e32      v56, 0
+	s_mov_b32          s16, 0xc1000000
+
+	s_lshr_b32         s14, s12, 1
+	s_lshr_b32         s15, s12, 4
+	s_add_u32          s14, s14, s15
+	s_mul_i32          s17, s3, s14
+	s_mul_hi_u32       s18, s3, s14
+	s_add_u32          s4, s4, s17
+	s_addc_u32         s5, s5, s18
+
+	// Issue ALL 4 slots (12 full-cache-line coalesced loads) BEFORE s_barrier
+	global_load_b128   v[4:7],   v1, s[4:5] \cpol
+	global_load_b128   v[8:11],  v1, s[4:5] offset:512 \cpol
+	global_load_b32    v12,      v2, s[4:5] offset:1024 \cpol
+
+	global_load_b128   v[13:16], v1, s[4:5] offset:1152 \cpol
+	global_load_b128   v[17:20], v1, s[4:5] offset:1664 \cpol
+	global_load_b32    v21,      v2, s[4:5] offset:2176 \cpol
+
+	global_load_b128   v[22:25], v1, s[4:5] offset:2304 \cpol
+	global_load_b128   v[26:29], v1, s[4:5] offset:2816 \cpol
+	global_load_b32    v30,      v2, s[4:5] offset:3328 \cpol
+
+	v_add_nc_u32_e32   v1, 3456, v1
+	v_add_nc_u32_e32   v2, 3456, v2
+	global_load_b128   v[31:34], v1, s[4:5] \cpol
+	global_load_b128   v[35:38], v1, s[4:5] offset:512 \cpol
+	global_load_b32    v39,      v2, s[4:5] offset:1024 \cpol
+
+	s_waitcnt          lgkmcnt(0)
+	s_barrier
+
+	V12_LOAD_X_PAIR    v59, 40, 43, 44, 47, 0, 16
+	V12_LOAD_X_PAIR    v59, 48, 51, 52, 55, 32, 48
+
+	V19_DRAIN_SLOT 9, 0, v4,  v5,  v6,  v7,  v8,  v9,  v10, v11, v12
+	V19_DRAIN_SLOT 6, 0, v13, v14, v15, v16, v17, v18, v19, v20, v21
+	V19_DRAIN_SLOT 3, 0, v22, v23, v24, v25, v26, v27, v28, v29, v30
+	V19_DRAIN_SLOT 0, 1, v31, v32, v33, v34, v35, v36, v37, v38, v39
+
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,16)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,8)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,4)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,2)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,1)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+
+	v_cmpx_eq_u32_e32  0, v0
+	s_cbranch_execz    .L\kname\()_done
+	s_lshl_b32         s18, s3, 2
+	v_mov_b32_e32      v59, s18
+	global_store_b32   v59, v56, s[10:11]
+.L\kname\()_done:
+	s_endpgm
+.L\kname\()_end:
+	.size \kname, .L\kname\()_end - \kname
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel \kname
+		.amdhsa_group_segment_fixed_size 32768
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 40
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 61
+		.amdhsa_next_free_sgpr 24
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode \wgp_mode
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+.endm
+
+DEFINE_V21_WIDE gemv_q4_split_v21d, 3, 0, "glc dlc slc"
+DEFINE_V21_WIDE gemv_q4_split_v21e, 4, 0, "glc dlc slc"
+DEFINE_V21_WIDE gemv_q4_split_v21f, 3, 0, "glc slc"
+DEFINE_V21_WIDE gemv_q4_split_v21g, 3, 1, "glc dlc slc"
+
+// ============================================================================
+// Kernels 40-45 (v22a..v22f): Round 3 push past 240 GB/s!
+//   - Zero-LDS DPP wave32 reduction (quad_perm + row_half_mirror + row_mirror + readlane 0/16)
+//   - Unrolled 12+4 deep L2->LDS fill (eliminates 4x swizzle recompute & 3x vmcnt(0) stalls)
+//   - WGP_MODE=1 vs WGP_MODE=0 at 4w (2048 WGs) & 2w (4096 WGs)
+// ============================================================================
+.macro DPP_WAVE32_REDUCE acc, tmp, s_a, s_b
+	v_add_f32_dpp      \acc, \acc, \acc quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf bound_ctrl:1
+	v_add_f32_dpp      \acc, \acc, \acc quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xf bound_ctrl:1
+	v_add_f32_dpp      \acc, \acc, \acc row_shr:4 row_mask:0xf bank_mask:0xf bound_ctrl:1
+	v_add_f32_dpp      \acc, \acc, \acc row_shr:8 row_mask:0xf bank_mask:0xf bound_ctrl:1
+	v_readlane_b32     \s_a, \acc, 15
+	v_readlane_b32     \s_b, \acc, 31
+	v_mov_b32_e32      \tmp, \s_a
+	v_add_f32_e32      \acc, \s_b, \tmp
+.endm
+
+// v22a: v19c_coal_gds in WGP_MODE=1 (4w, 2048 WGs, 32 KiB LDS, glc dlc slc)
+.macro DEFINE_V22_4W_FAST kname, wgp_mode, fast_lds, use_dpp, set_prio
+	.text
+	.protected \kname
+	.globl     \kname
+	.p2align   8
+	.type      \kname,@function
+\kname:
+.if \set_prio == 1
+	s_setprio          1
+.endif
+	s_load_b128        s[4:7],   s[0:1], 0x0
+	s_load_b128        s[8:11],  s[0:1], 0x10
+	s_load_b64         s[12:13], s[0:1], 0x20
+
+	v_lshrrev_b32_e32  v1, 5, v0
+	v_lshl_add_u32     v1, s2, 2, v1
+	v_readfirstlane_b32 s3, v1
+	v_lshlrev_b32_e32  v1, 4, v0
+
+	s_waitcnt          lgkmcnt(0)
+
+.if \fast_lds == 1
+	// Unrolled 12+4 deep L2->LDS fill (using free v[4:35] + v[40:55]);
+	// swizzle computed ONCE because +8192/+16384/+24576 leave swiz(addr) invariant!
+	v_add_nc_u32_e32   v36, 4096,  v1
+	v_add_nc_u32_e32   v37, 8192,  v1
+	v_add_nc_u32_e32   v38, 12288, v1
+	v_add_nc_u32_e32   v39, 16384, v1
+	v_add_nc_u32_e32   v59, 20480, v1
+
+	// Batch 1: 12 global_load_b128s in flight (24 KiB of x)
+	global_load_b128   v[4:7],   v1,  s[8:9]
+	global_load_b128   v[8:11],  v1,  s[8:9] offset:2048
+	global_load_b128   v[12:15], v36, s[8:9]
+	global_load_b128   v[16:19], v36, s[8:9] offset:2048
+
+	global_load_b128   v[20:23], v37, s[8:9]
+	global_load_b128   v[24:27], v37, s[8:9] offset:2048
+	global_load_b128   v[28:31], v38, s[8:9]
+	global_load_b128   v[32:35], v38, s[8:9] offset:2048
+
+	global_load_b128   v[40:43], v39, s[8:9]
+	global_load_b128   v[44:47], v39, s[8:9] offset:2048
+	global_load_b128   v[48:51], v59, s[8:9]
+	global_load_b128   v[52:55], v59, s[8:9] offset:2048
+
+	// Compute swizzle addresses ONCE while all 12 L2 loads are in flight!
+	v_lshrrev_b32_e32  v2, 7, v1
+	v_lshrrev_b32_e32  v60, 10, v1
+	v_xor_b32_e32      v2, v2, v60
+	v_and_b32_e32      v2, 7, v2
+	v_lshlrev_b32_e32  v2, 4, v2
+	v_xor_b32_e32      v2, v1, v2
+	v_xor_b32_e32      v56, 0x20, v2
+	v_xor_b32_e32      v57, 0x40, v2
+	v_xor_b32_e32      v58, 0x60, v2
+
+	// Also compute row weight base pointer while L2 loads return!
+	s_lshr_b32         s14, s12, 1
+	s_lshr_b32         s15, s12, 4
+	s_add_u32          s14, s14, s15
+	s_mul_i32          s17, s3, s14
+	s_mul_hi_u32       s18, s3, s14
+	s_add_u32          s4, s4, s17
+	s_addc_u32         s5, s5, s18
+
+	v_add_nc_u32_e32   v36, 24576, v1
+	v_add_nc_u32_e32   v37, 28672, v1
+
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v2,  v[4:7]
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v56, v[8:11]  offset:2048
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v57, v[12:15] offset:4096
+	s_waitcnt          vmcnt(8)
+	ds_store_b128      v58, v[16:19] offset:6144
+
+	s_waitcnt          vmcnt(7)
+	ds_store_b128      v2,  v[20:23] offset:8192
+	s_waitcnt          vmcnt(6)
+	ds_store_b128      v56, v[24:27] offset:10240
+	s_waitcnt          vmcnt(5)
+	ds_store_b128      v57, v[28:31] offset:12288
+	s_waitcnt          vmcnt(4)
+	ds_store_b128      v58, v[32:35] offset:14336
+
+	// Batch 2: fire last 4 loads (8 KiB of x) into v[4:19] while draining v[40:55]!
+	global_load_b128   v[4:7],   v36, s[8:9]
+	global_load_b128   v[8:11],  v36, s[8:9] offset:2048
+	global_load_b128   v[12:15], v37, s[8:9]
+	global_load_b128   v[16:19], v37, s[8:9] offset:2048
+
+	s_waitcnt          vmcnt(7)
+	ds_store_b128      v2,  v[40:43] offset:16384
+	s_waitcnt          vmcnt(6)
+	ds_store_b128      v56, v[44:47] offset:18432
+	s_waitcnt          vmcnt(5)
+	ds_store_b128      v57, v[48:51] offset:20480
+	s_waitcnt          vmcnt(4)
+	ds_store_b128      v58, v[52:55] offset:22528
+
+	// Compute lane x-LDS read offset v3 while last 4 loads return
+	v_and_b32_e32      v0, 31, v0
+	v_lshlrev_b32_e32  v3, 8, v0
+	v_lshrrev_b32_e32  v59, 7, v3
+	v_lshrrev_b32_e32  v60, 10, v3
+	v_xor_b32_e32      v59, v59, v60
+	v_and_b32_e32      v59, 7, v59
+	v_lshlrev_b32_e32  v59, 4, v59
+	v_or_b32_e32       v3, v3, v59
+
+	s_waitcnt          vmcnt(3)
+	ds_store_b128      v2,  v[4:7]   offset:24576
+	s_waitcnt          vmcnt(2)
+	ds_store_b128      v56, v[8:11]  offset:26624
+	s_waitcnt          vmcnt(1)
+	ds_store_b128      v57, v[12:15] offset:28672
+	s_waitcnt          vmcnt(0)
+	ds_store_b128      v58, v[16:19] offset:30720
+
+	v_lshlrev_b32_e32  v1, 4, v0
+	v_lshlrev_b32_e32  v2, 2, v0
+	v_mov_b32_e32      v56, 0
+	s_mov_b32          s16, 0xc1000000
+.else
+	s_lshr_b32         s14, s12, 11
+.L\kname\()_lds_fill:
+	global_load_b128   v[40:43], v1, s[8:9]
+	global_load_b128   v[44:47], v1, s[8:9] offset:2048
+	v_add_nc_u32_e32   v58, 4096, v1
+	global_load_b128   v[48:51], v58, s[8:9]
+	global_load_b128   v[52:55], v58, s[8:9] offset:2048
+
+	v_lshrrev_b32_e32  v2, 7, v1
+	v_lshrrev_b32_e32  v59, 10, v1
+	v_xor_b32_e32      v2, v2, v59
+	v_and_b32_e32      v2, 7, v2
+	v_lshlrev_b32_e32  v2, 4, v2
+	v_xor_b32_e32      v2, v1, v2
+	v_xor_b32_e32      v56, 0x20, v2
+	v_xor_b32_e32      v57, 0x40, v2
+	v_xor_b32_e32      v58, 0x60, v2
+
+	s_waitcnt          vmcnt(3)
+	ds_store_b128      v2,  v[40:43]
+	s_waitcnt          vmcnt(2)
+	ds_store_b128      v56, v[44:47] offset:2048
+	s_waitcnt          vmcnt(1)
+	ds_store_b128      v57, v[48:51] offset:4096
+	s_waitcnt          vmcnt(0)
+	ds_store_b128      v58, v[52:55] offset:6144
+
+	v_add_nc_u32_e32   v1, 8192, v1
+	s_sub_u32          s14, s14, 1
+	s_cmp_gt_u32       s14, 0
+	s_cbranch_scc1     .L\kname\()_lds_fill
+
+	v_and_b32_e32      v0, 31, v0
+	v_lshlrev_b32_e32  v1, 4, v0
+	v_lshlrev_b32_e32  v2, 2, v0
+	v_lshlrev_b32_e32  v3, 8, v0
+	v_lshrrev_b32_e32  v59, 7, v3
+	v_lshrrev_b32_e32  v60, 10, v3
+	v_xor_b32_e32      v59, v59, v60
+	v_and_b32_e32      v59, 7, v59
+	v_lshlrev_b32_e32  v59, 4, v59
+	v_or_b32_e32       v3, v3, v59
+
+	v_mov_b32_e32      v56, 0
+	s_mov_b32          s16, 0xc1000000
+
+	s_lshr_b32         s14, s12, 1
+	s_lshr_b32         s15, s12, 4
+	s_add_u32          s14, s14, s15
+	s_mul_i32          s17, s3, s14
+	s_mul_hi_u32       s18, s3, s14
+	s_add_u32          s4, s4, s17
+	s_addc_u32         s5, s5, s18
+.endif
+
+	// Fire ALL 12 coalesced glc dlc slc weight+scale loads BEFORE s_barrier
+	global_load_b128   v[4:7],   v1, s[4:5] glc dlc slc
+	global_load_b128   v[8:11],  v1, s[4:5] offset:512 glc dlc slc
+	global_load_b32    v12,      v2, s[4:5] offset:1024 glc dlc slc
+
+	global_load_b128   v[13:16], v1, s[4:5] offset:1152 glc dlc slc
+	global_load_b128   v[17:20], v1, s[4:5] offset:1664 glc dlc slc
+	global_load_b32    v21,      v2, s[4:5] offset:2176 glc dlc slc
+
+	global_load_b128   v[22:25], v1, s[4:5] offset:2304 glc dlc slc
+	global_load_b128   v[26:29], v1, s[4:5] offset:2816 glc dlc slc
+	global_load_b32    v30,      v2, s[4:5] offset:3328 glc dlc slc
+
+	v_add_nc_u32_e32   v1, 3456, v1
+	v_add_nc_u32_e32   v2, 3456, v2
+	global_load_b128   v[31:34], v1, s[4:5] glc dlc slc
+	global_load_b128   v[35:38], v1, s[4:5] offset:512 glc dlc slc
+	global_load_b32    v39,      v2, s[4:5] offset:1024 glc dlc slc
+
+	s_waitcnt          lgkmcnt(0)
+	s_barrier
+
+	V12_LOAD_X_PAIR    v59, 40, 43, 44, 47, 0, 16
+	V12_LOAD_X_PAIR    v59, 48, 51, 52, 55, 32, 48
+
+	V19_DRAIN_SLOT 9, 0, v4,  v5,  v6,  v7,  v8,  v9,  v10, v11, v12
+	V19_DRAIN_SLOT 6, 0, v13, v14, v15, v16, v17, v18, v19, v20, v21
+	V19_DRAIN_SLOT 3, 0, v22, v23, v24, v25, v26, v27, v28, v29, v30
+	V19_DRAIN_SLOT 0, 1, v31, v32, v33, v34, v35, v36, v37, v38, v39
+
+.if \use_dpp == 1
+	DPP_WAVE32_REDUCE  v56, v59, s17, s18
+.else
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,16)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,8)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,4)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,2)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+	ds_swizzle_b32     v59, v56 offset:swizzle(SWAP,1)
+	s_waitcnt          lgkmcnt(0)
+	v_add_f32_e32      v56, v56, v59
+.endif
+
+	v_cmpx_eq_u32_e32  0, v0
+	s_cbranch_execz    .L\kname\()_done
+	s_lshl_b32         s18, s3, 2
+	v_mov_b32_e32      v59, s18
+	global_store_b32   v59, v56, s[10:11]
+.L\kname\()_done:
+	s_endpgm
+.L\kname\()_end:
+	.size \kname, .L\kname\()_end - \kname
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel \kname
+		.amdhsa_group_segment_fixed_size 32768
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 40
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 61
+		.amdhsa_next_free_sgpr 24
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode \wgp_mode
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+.endm
+
+// 2w (64 thr, 4096 WGs, 32 KiB LDS) macro
+.macro DEFINE_V22_2W kname, wgp_mode
+	.text
+	.protected \kname
+	.globl     \kname
+	.p2align   8
+	.type      \kname,@function
+\kname:
+	s_load_b128        s[4:7],   s[0:1], 0x0
+	s_load_b128        s[8:11],  s[0:1], 0x10
+	s_load_b64         s[12:13], s[0:1], 0x20
+
+	v_lshrrev_b32_e32  v1, 5, v0
+	v_lshl_add_u32     v1, s2, 1, v1
+	v_readfirstlane_b32 s3, v1
+	v_lshlrev_b32_e32  v1, 4, v0
+
+	s_waitcnt          lgkmcnt(0)
+	// 64 threads * 16 B = 1024 B/load, 4096 B/iter x 8 iters = 32 KiB
+	s_mov_b32          s14, 8
+.L\kname\()_lds_fill:
+	global_load_b128   v[40:43], v1, s[8:9]
+	global_load_b128   v[44:47], v1, s[8:9] offset:1024
+	global_load_b128   v[48:51], v1, s[8:9] offset:2048
+	global_load_b128   v[52:55], v1, s[8:9] offset:3072
+
+	v_lshrrev_b32_e32  v2, 7, v1
+	v_lshrrev_b32_e32  v59, 10, v1
+	v_xor_b32_e32      v2, v2, v59
+	v_and_b32_e32      v2, 7, v2
+	v_lshlrev_b32_e32  v2, 4, v2
+	v_xor_b32_e32      v2, v1, v2
+	v_xor_b32_e32      v56, 0x10, v2
+	v_xor_b32_e32      v57, 0x20, v2
+	v_xor_b32_e32      v58, 0x30, v2
+
+	s_waitcnt          vmcnt(3)
+	ds_store_b128      v2,  v[40:43]
+	s_waitcnt          vmcnt(2)
+	ds_store_b128      v56, v[44:47] offset:1024
+	s_waitcnt          vmcnt(1)
+	ds_store_b128      v57, v[48:51] offset:2048
+	s_waitcnt          vmcnt(0)
+	ds_store_b128      v58, v[52:55] offset:3072
+
+	v_add_nc_u32_e32   v1, 4096, v1
+	s_sub_u32          s14, s14, 1
+	s_cmp_gt_u32       s14, 0
+	s_cbranch_scc1     .L\kname\()_lds_fill
+
+	v_and_b32_e32      v0, 31, v0
+	v_lshlrev_b32_e32  v1, 4, v0
+	v_lshlrev_b32_e32  v2, 2, v0
+	v_lshlrev_b32_e32  v3, 8, v0
+	v_lshrrev_b32_e32  v59, 7, v3
+	v_lshrrev_b32_e32  v60, 10, v3
+	v_xor_b32_e32      v59, v59, v60
+	v_and_b32_e32      v59, 7, v59
+	v_lshlrev_b32_e32  v59, 4, v59
+	v_or_b32_e32       v3, v3, v59
+
+	v_mov_b32_e32      v56, 0
+	s_mov_b32          s16, 0xc1000000
+
+	s_lshr_b32         s14, s12, 1
+	s_lshr_b32         s15, s12, 4
+	s_add_u32          s14, s14, s15
+	s_mul_i32          s17, s3, s14
+	s_mul_hi_u32       s18, s3, s14
+	s_add_u32          s4, s4, s17
+	s_addc_u32         s5, s5, s18
+
+	global_load_b128   v[4:7],   v1, s[4:5] glc dlc slc
+	global_load_b128   v[8:11],  v1, s[4:5] offset:512 glc dlc slc
+	global_load_b32    v12,      v2, s[4:5] offset:1024 glc dlc slc
+
+	global_load_b128   v[13:16], v1, s[4:5] offset:1152 glc dlc slc
+	global_load_b128   v[17:20], v1, s[4:5] offset:1664 glc dlc slc
+	global_load_b32    v21,      v2, s[4:5] offset:2176 glc dlc slc
+
+	global_load_b128   v[22:25], v1, s[4:5] offset:2304 glc dlc slc
+	global_load_b128   v[26:29], v1, s[4:5] offset:2816 glc dlc slc
+	global_load_b32    v30,      v2, s[4:5] offset:3328 glc dlc slc
+
+	v_add_nc_u32_e32   v1, 3456, v1
+	v_add_nc_u32_e32   v2, 3456, v2
+	global_load_b128   v[31:34], v1, s[4:5] glc dlc slc
+	global_load_b128   v[35:38], v1, s[4:5] offset:512 glc dlc slc
+	global_load_b32    v39,      v2, s[4:5] offset:1024 glc dlc slc
+
+	s_waitcnt          lgkmcnt(0)
+	s_barrier
+
+	V12_LOAD_X_PAIR    v59, 40, 43, 44, 47, 0, 16
+	V12_LOAD_X_PAIR    v59, 48, 51, 52, 55, 32, 48
+
+	V19_DRAIN_SLOT 9, 0, v4,  v5,  v6,  v7,  v8,  v9,  v10, v11, v12
+	V19_DRAIN_SLOT 6, 0, v13, v14, v15, v16, v17, v18, v19, v20, v21
+	V19_DRAIN_SLOT 3, 0, v22, v23, v24, v25, v26, v27, v28, v29, v30
+	V19_DRAIN_SLOT 0, 1, v31, v32, v33, v34, v35, v36, v37, v38, v39
+
+	DPP_WAVE32_REDUCE  v56, v59, s17, s18
+
+	v_cmpx_eq_u32_e32  0, v0
+	s_cbranch_execz    .L\kname\()_done
+	s_lshl_b32         s18, s3, 2
+	v_mov_b32_e32      v59, s18
+	global_store_b32   v59, v56, s[10:11]
+.L\kname\()_done:
+	s_endpgm
+.L\kname\()_end:
+	.size \kname, .L\kname\()_end - \kname
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel \kname
+		.amdhsa_group_segment_fixed_size 32768
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 40
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 61
+		.amdhsa_next_free_sgpr 24
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode \wgp_mode
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+.endm
+
+DEFINE_V22_4W_FAST gemv_q4_split_v22a, 1, 0, 0, 0
+DEFINE_V22_2W      gemv_q4_split_v22b, 0
+DEFINE_V22_2W      gemv_q4_split_v22c, 1
+DEFINE_V22_4W_FAST gemv_q4_split_v22d, 0, 1, 1, 0
+DEFINE_V22_4W_FAST gemv_q4_split_v22e, 1, 1, 1, 0
+DEFINE_V22_4W_FAST gemv_q4_split_v22f, 0, 1, 1, 1
+
+// ============================================================================
+// Kernels 46-51 (v23a..v23f): 9 x global_load_b128 row-packed [512B all_scales]
+//   [8 x 512B qs] = 4608 B/row (exact 4.500 bpw, ZERO global_load_b32, -25% VMEM
+//   ops!) + unrolled 12+4 LDS fill + zero-LDS DPP reduction + VOPD dual-issue +
+//   early-start vmcnt(7/5/3/1) + strided-bank row mapping!
+// ============================================================================
+.macro Q4_V23_WORD qreg, x0, x1, x2, x3, x4, x5, x6, x7
+	// v57 (odd) = dot_even, v58 (even) = dot_odd, v59 = sum_x
+	// v60 = nib_even, v61 = nib_odd, v62..v65 = tmp (0 bank conflicts!)
+	v_and_b32_e32        v60, s19, \qreg
+	v_lshrrev_b32_e32    v61, 4, \qreg
+	v_and_b32_e32        v61, s19, v61
+
+	v_cvt_f32_ubyte0_e32 v62, v60
+	v_cvt_f32_ubyte0_e32 v63, v61
+	v_cvt_f32_ubyte1_e32 v64, v60
+	v_cvt_f32_ubyte1_e32 v65, v61
+	v_dual_fmac_f32      v57, v62, \x0 :: v_dual_fmac_f32 v58, v63, \x1
+	v_dual_fmac_f32      v57, v64, \x2 :: v_dual_fmac_f32 v58, v65, \x3
+
+	v_cvt_f32_ubyte2_e32 v62, v60
+	v_cvt_f32_ubyte2_e32 v63, v61
+	v_cvt_f32_ubyte3_e32 v64, v60
+	v_cvt_f32_ubyte3_e32 v65, v61
+	v_dual_fmac_f32      v57, v62, \x4 :: v_dual_fmac_f32 v58, v63, \x5
+	v_dual_fmac_f32      v57, v64, \x6 :: v_dual_fmac_f32 v58, v65, \x7
+
+	v_dual_add_f32       v63, \x0, \x1 :: v_dual_add_f32 v62, \x2, \x3
+	v_dual_add_f32       v65, \x4, \x5 :: v_dual_add_f32 v64, \x6, \x7
+	v_dual_add_f32       v63, v63, v65 :: v_dual_add_f32 v62, v62, v64
+	v_add_f32_e32        v59, v59, v63
+	v_add_f32_e32        v59, v59, v62
+.endm
+
+.macro V23_DRAIN_SLOT vmc_a, vmc_b, is_last, use_vopd, qa0, qa1, qa2, qa3, qb0, qb1, qb2, qb3, sc
+	s_waitcnt          vmcnt(\vmc_a)
+	s_waitcnt          lgkmcnt(0)
+
+	// Block 0 (2*l)
+.if \use_vopd == 1
+	v_mov_b32_e32      v57, 0
+	v_mov_b32_e32      v58, 0
+	v_mov_b32_e32      v59, 0
+
+	Q4_V23_WORD        \qa0, v40, v41, v42, v43, v44, v45, v46, v47
+	V12_LOAD_X_PAIR    v62, 40, 43, 44, 47, 64, 80
+
+	Q4_V23_WORD        \qa1, v48, v49, v50, v51, v52, v53, v54, v55
+	s_waitcnt          lgkmcnt(0)
+	V12_LOAD_X_PAIR    v62, 48, 51, 52, 55, 96, 112
+
+	Q4_V23_WORD        \qa2, v40, v41, v42, v43, v44, v45, v46, v47
+
+	v_xor_b32_e32      v3, 0x90, v3
+	V12_LOAD_X_PAIR    v62, 40, 43, 44, 47, 0, 16
+	s_waitcnt          lgkmcnt(2)
+
+	Q4_V23_WORD        \qa3, v48, v49, v50, v51, v52, v53, v54, v55
+	v_add_f32_e32      v57, v57, v58
+	v_cvt_f32_f16_e32  v62, \sc\().l
+	v_fma_f32          v57, s16, v59, v57
+	v_fma_f32          v56, v62, v57, v56
+
+	V12_LOAD_X_PAIR    v62, 48, 51, 52, 55, 32, 48
+.if \vmc_b != \vmc_a
+	s_waitcnt          vmcnt(\vmc_b)
+.endif
+	s_waitcnt          lgkmcnt(0)
+
+	// Block 1 (2*l + 1)
+	v_mov_b32_e32      v57, 0
+	v_mov_b32_e32      v58, 0
+	v_mov_b32_e32      v59, 0
+
+	Q4_V23_WORD        \qb0, v40, v41, v42, v43, v44, v45, v46, v47
+	V12_LOAD_X_PAIR    v62, 40, 43, 44, 47, 64, 80
+
+	Q4_V23_WORD        \qb1, v48, v49, v50, v51, v52, v53, v54, v55
+	s_waitcnt          lgkmcnt(0)
+	V12_LOAD_X_PAIR    v62, 48, 51, 52, 55, 96, 112
+
+	Q4_V23_WORD        \qb2, v40, v41, v42, v43, v44, v45, v46, v47
+
+.if \is_last == 0
+	v_xor_b32_e32      v3, 0x90, v3
+	v_add_nc_u32_e32   v3, 8192, v3
+	V12_LOAD_X_PAIR    v62, 40, 43, 44, 47, 0, 16
+	s_waitcnt          lgkmcnt(2)
+.else
+	s_waitcnt          lgkmcnt(0)
+.endif
+
+	Q4_V23_WORD        \qb3, v48, v49, v50, v51, v52, v53, v54, v55
+	v_add_f32_e32      v57, v57, v58
+	v_cvt_f32_f16_e32  v62, \sc\().h
+	v_fma_f32          v57, s16, v59, v57
+	v_fma_f32          v56, v62, v57, v56
+
+.if \is_last == 0
+	V12_LOAD_X_PAIR    v62, 48, 51, 52, 55, 32, 48
+.endif
+.else
+	v_mov_b32_e32      v57, 0
+	v_mov_b32_e32      v58, 0
+
+	Q4_ACCUM_WORD_REGS v57, v58, v59, \qa0, v40, v41, v42, v43, v44, v45, v46, v47
+	V12_LOAD_X_PAIR    v59, 40, 43, 44, 47, 64, 80
+
+	Q4_ACCUM_WORD_REGS v57, v58, v59, \qa1, v48, v49, v50, v51, v52, v53, v54, v55
+	s_waitcnt          lgkmcnt(0)
+	V12_LOAD_X_PAIR    v59, 48, 51, 52, 55, 96, 112
+
+	Q4_ACCUM_WORD_REGS v57, v58, v59, \qa2, v40, v41, v42, v43, v44, v45, v46, v47
+
+	v_xor_b32_e32      v3, 0x90, v3
+	V12_LOAD_X_PAIR    v59, 40, 43, 44, 47, 0, 16
+	s_waitcnt          lgkmcnt(2)
+
+	Q4_ACCUM_WORD_REGS v57, v58, v59, \qa3, v48, v49, v50, v51, v52, v53, v54, v55
+	v_cvt_f32_f16_e32  v60, \sc\().l
+	v_fma_f32          v57, s16, v58, v57
+	v_fma_f32          v56, v60, v57, v56
+
+	V12_LOAD_X_PAIR    v59, 48, 51, 52, 55, 32, 48
+.if \vmc_b != \vmc_a
+	s_waitcnt          vmcnt(\vmc_b)
+.endif
+	s_waitcnt          lgkmcnt(0)
+
+	// Block 1 (2*l + 1)
+	v_mov_b32_e32      v57, 0
+	v_mov_b32_e32      v58, 0
+
+	Q4_ACCUM_WORD_REGS v57, v58, v59, \qb0, v40, v41, v42, v43, v44, v45, v46, v47
+	V12_LOAD_X_PAIR    v59, 40, 43, 44, 47, 64, 80
+
+	Q4_ACCUM_WORD_REGS v57, v58, v59, \qb1, v48, v49, v50, v51, v52, v53, v54, v55
+	s_waitcnt          lgkmcnt(0)
+	V12_LOAD_X_PAIR    v59, 48, 51, 52, 55, 96, 112
+
+	Q4_ACCUM_WORD_REGS v57, v58, v59, \qb2, v40, v41, v42, v43, v44, v45, v46, v47
+
+.if \is_last == 0
+	v_xor_b32_e32      v3, 0x90, v3
+	v_add_nc_u32_e32   v3, 8192, v3
+	V12_LOAD_X_PAIR    v59, 40, 43, 44, 47, 0, 16
+	s_waitcnt          lgkmcnt(2)
+.else
+	s_waitcnt          lgkmcnt(0)
+.endif
+
+	Q4_ACCUM_WORD_REGS v57, v58, v59, \qb3, v48, v49, v50, v51, v52, v53, v54, v55
+	v_cvt_f32_f16_e32  v60, \sc\().h
+	v_fma_f32          v57, s16, v58, v57
+	v_fma_f32          v56, v60, v57, v56
+
+.if \is_last == 0
+	V12_LOAD_X_PAIR    v59, 48, 51, 52, 55, 32, 48
+.endif
+.endif
+.endm
+
+.macro DEFINE_V23_9XB128 kname, wgp_mode, use_vopd, early_vm, strided_rows, vgpr_cnt
+	.text
+	.protected \kname
+	.globl     \kname
+	.p2align   8
+	.type      \kname,@function
+\kname:
+	s_load_b128        s[4:7],   s[0:1], 0x0
+	s_load_b128        s[8:11],  s[0:1], 0x10
+	s_load_b64         s[12:13], s[0:1], 0x20
+
+	v_lshrrev_b32_e32  v1, 5, v0
+.if \strided_rows == 1
+	// Interleave 4 waves across 4 quarters of M: row = wave * (M/4) + s2
+	v_readfirstlane_b32 s3, v1
+.else
+	v_lshl_add_u32     v1, s2, 2, v1
+	v_readfirstlane_b32 s3, v1
+.endif
+	v_lshlrev_b32_e32  v1, 4, v0
+
+	s_waitcnt          lgkmcnt(0)
+.if \strided_rows == 1
+	s_lshr_b32         s14, s13, 2
+	s_mul_i32          s3, s3, s14
+	s_add_u32          s3, s3, s2
+.endif
+
+	// Unrolled 12+4 deep L2->LDS fill (uses v[4:35] + v[40:55])
+	v_add_nc_u32_e32   v36, 4096,  v1
+	v_add_nc_u32_e32   v37, 8192,  v1
+	v_add_nc_u32_e32   v38, 12288, v1
+	v_add_nc_u32_e32   v39, 16384, v1
+	v_add_nc_u32_e32   v59, 20480, v1
+
+	global_load_b128   v[4:7],   v1,  s[8:9]
+	global_load_b128   v[8:11],  v1,  s[8:9] offset:2048
+	global_load_b128   v[12:15], v36, s[8:9]
+	global_load_b128   v[16:19], v36, s[8:9] offset:2048
+
+	global_load_b128   v[20:23], v37, s[8:9]
+	global_load_b128   v[24:27], v37, s[8:9] offset:2048
+	global_load_b128   v[28:31], v38, s[8:9]
+	global_load_b128   v[32:35], v38, s[8:9] offset:2048
+
+	global_load_b128   v[40:43], v39, s[8:9]
+	global_load_b128   v[44:47], v39, s[8:9] offset:2048
+	global_load_b128   v[48:51], v59, s[8:9]
+	global_load_b128   v[52:55], v59, s[8:9] offset:2048
+
+	v_lshrrev_b32_e32  v2, 7, v1
+	v_lshrrev_b32_e32  v60, 10, v1
+	v_xor_b32_e32      v2, v2, v60
+	v_and_b32_e32      v2, 7, v2
+	v_lshlrev_b32_e32  v2, 4, v2
+	v_xor_b32_e32      v2, v1, v2
+	v_xor_b32_e32      v56, 0x20, v2
+	v_xor_b32_e32      v57, 0x40, v2
+	v_xor_b32_e32      v58, 0x60, v2
+
+	s_lshr_b32         s14, s12, 1
+	s_lshr_b32         s15, s12, 4
+	s_add_u32          s14, s14, s15
+	s_mul_i32          s17, s3, s14
+	s_mul_hi_u32       s18, s3, s14
+	s_add_u32          s4, s4, s17
+	s_addc_u32         s5, s5, s18
+
+	v_add_nc_u32_e32   v36, 24576, v1
+	v_add_nc_u32_e32   v37, 28672, v1
+
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v2,  v[4:7]
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v56, v[8:11]  offset:2048
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v57, v[12:15] offset:4096
+	s_waitcnt          vmcnt(8)
+	ds_store_b128      v58, v[16:19] offset:6144
+
+	s_waitcnt          vmcnt(7)
+	ds_store_b128      v2,  v[20:23] offset:8192
+	s_waitcnt          vmcnt(6)
+	ds_store_b128      v56, v[24:27] offset:10240
+	s_waitcnt          vmcnt(5)
+	ds_store_b128      v57, v[28:31] offset:12288
+	s_waitcnt          vmcnt(4)
+	ds_store_b128      v58, v[32:35] offset:14336
+
+	global_load_b128   v[4:7],   v36, s[8:9]
+	global_load_b128   v[8:11],  v36, s[8:9] offset:2048
+	global_load_b128   v[12:15], v37, s[8:9]
+	global_load_b128   v[16:19], v37, s[8:9] offset:2048
+
+	s_waitcnt          vmcnt(7)
+	ds_store_b128      v2,  v[40:43] offset:16384
+	s_waitcnt          vmcnt(6)
+	ds_store_b128      v56, v[44:47] offset:18432
+	s_waitcnt          vmcnt(5)
+	ds_store_b128      v57, v[48:51] offset:20480
+	s_waitcnt          vmcnt(4)
+	ds_store_b128      v58, v[52:55] offset:22528
+
+	v_and_b32_e32      v0, 31, v0
+	v_lshlrev_b32_e32  v3, 8, v0
+	v_lshrrev_b32_e32  v59, 7, v3
+	v_lshrrev_b32_e32  v60, 10, v3
+	v_xor_b32_e32      v59, v59, v60
+	v_and_b32_e32      v59, 7, v59
+	v_lshlrev_b32_e32  v59, 4, v59
+	v_or_b32_e32       v3, v3, v59
+
+	s_waitcnt          vmcnt(3)
+	ds_store_b128      v2,  v[4:7]   offset:24576
+	s_waitcnt          vmcnt(2)
+	ds_store_b128      v56, v[8:11]  offset:26624
+	s_waitcnt          vmcnt(1)
+	ds_store_b128      v57, v[12:15] offset:28672
+	s_waitcnt          vmcnt(0)
+	ds_store_b128      v58, v[16:19] offset:30720
+
+	v_lshlrev_b32_e32  v1, 4, v0
+	v_mov_b32_e32      v56, 0
+	s_mov_b32          s16, 0xc1000000
+.if \use_vopd == 1
+	s_mov_b32          s19, 0x0f0f0f0f
+.endif
+
+	// Fire ONLY 9 pure global_load_b128s (ZERO global_load_b32!) BEFORE s_barrier!
+	global_load_b128   v[36:39], v1, s[4:5]             glc dlc slc
+	global_load_b128   v[4:7],   v1, s[4:5] offset:512  glc dlc slc
+	global_load_b128   v[8:11],  v1, s[4:5] offset:1024 glc dlc slc
+	global_load_b128   v[12:15], v1, s[4:5] offset:1536 glc dlc slc
+	global_load_b128   v[16:19], v1, s[4:5] offset:2048 glc dlc slc
+	global_load_b128   v[20:23], v1, s[4:5] offset:2560 glc dlc slc
+	global_load_b128   v[24:27], v1, s[4:5] offset:3072 glc dlc slc
+	global_load_b128   v[28:31], v1, s[4:5] offset:3584 glc dlc slc
+	v_add_nc_u32_e32   v1, 4096, v1
+	global_load_b128   v[32:35], v1, s[4:5]             glc dlc slc
+
+	s_waitcnt          lgkmcnt(0)
+	s_barrier
+
+	V12_LOAD_X_PAIR    v59, 40, 43, 44, 47, 0, 16
+	V12_LOAD_X_PAIR    v59, 48, 51, 52, 55, 32, 48
+
+.if \early_vm == 1
+	V23_DRAIN_SLOT 7, 6, 0, \use_vopd, v4,  v5,  v6,  v7,  v8,  v9,  v10, v11, v36
+	V23_DRAIN_SLOT 5, 4, 0, \use_vopd, v12, v13, v14, v15, v16, v17, v18, v19, v37
+	V23_DRAIN_SLOT 3, 2, 0, \use_vopd, v20, v21, v22, v23, v24, v25, v26, v27, v38
+	V23_DRAIN_SLOT 1, 0, 1, \use_vopd, v28, v29, v30, v31, v32, v33, v34, v35, v39
+.else
+	V23_DRAIN_SLOT 6, 6, 0, \use_vopd, v4,  v5,  v6,  v7,  v8,  v9,  v10, v11, v36
+	V23_DRAIN_SLOT 4, 4, 0, \use_vopd, v12, v13, v14, v15, v16, v17, v18, v19, v37
+	V23_DRAIN_SLOT 2, 2, 0, \use_vopd, v20, v21, v22, v23, v24, v25, v26, v27, v38
+	V23_DRAIN_SLOT 0, 0, 1, \use_vopd, v28, v29, v30, v31, v32, v33, v34, v35, v39
+.endif
+
+	DPP_WAVE32_REDUCE  v56, v59, s17, s18
+
+	v_cmpx_eq_u32_e32  0, v0
+	s_cbranch_execz    .L\kname\()_done
+	s_lshl_b32         s18, s3, 2
+	v_mov_b32_e32      v59, s18
+	global_store_b32   v59, v56, s[10:11]
+.L\kname\()_done:
+	s_endpgm
+.L\kname\()_end:
+	.size \kname, .L\kname\()_end - \kname
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel \kname
+		.amdhsa_group_segment_fixed_size 32768
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 40
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr \vgpr_cnt
+		.amdhsa_next_free_sgpr 24
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode \wgp_mode
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+.endm
+
+DEFINE_V23_9XB128 gemv_q4_split_v23a, 0, 0, 0, 0, 61
+DEFINE_V23_9XB128 gemv_q4_split_v23b, 0, 1, 0, 0, 66
+DEFINE_V23_9XB128 gemv_q4_split_v23c, 0, 0, 1, 0, 61
+DEFINE_V23_9XB128 gemv_q4_split_v23d, 0, 0, 0, 1, 61
+DEFINE_V23_9XB128 gemv_q4_split_v23e, 1, 0, 0, 0, 61
+DEFINE_V23_9XB128 gemv_q4_split_v23f, 0, 1, 1, 0, 66
+
+// ============================================================================
+// Kernels 52-57 (v24a..v24f): Push toward 245 GB/s (95%+ of 256 GB/s pin BW!)
+//   - Q4_V24_WORD: tighter VOPD (dual and/lshr + dual sum_x accum into v59/v66)
+//   - v24b/c: Straight-line zero-bubble R=2 (1024 WGs, 2x less L2->LDS traffic,
+//             18 x global_load_b128 rolling 9-deep, 71 VGPRs <= 72 granule)
+//   - v24d/e: 8w/256 thr R=1 (1024 WGs, 16 waves/CU, 2-pass LDS fill, 9xb128+VOPD)
+//   - v24f  : v23b with glc slc cache policy check
+// ============================================================================
+.macro Q4_V24_WORD qreg, x0, x1, x2, x3, x4, x5, x6, x7
+	// v57(odd)=dot_even, v58(even)=dot_odd, v59(odd)=sumx_a, v66(even)=sumx_b
+	// v60(even)=nib_even, v61(odd)=nib_odd, v62..v65=tmp (0 bank conflicts!)
+	v_and_b32_e32        v60, s19, \qreg
+	v_lshrrev_b32_e32    v61, 4, \qreg
+	v_and_b32_e32        v61, s19, v61
+
+	v_cvt_f32_ubyte0_e32 v62, v60
+	v_cvt_f32_ubyte0_e32 v63, v61
+	v_cvt_f32_ubyte1_e32 v64, v60
+	v_cvt_f32_ubyte1_e32 v65, v61
+	v_dual_fmac_f32      v57, v62, \x0 :: v_dual_fmac_f32 v58, v63, \x1
+	v_dual_fmac_f32      v57, v64, \x2 :: v_dual_fmac_f32 v58, v65, \x3
+
+	v_cvt_f32_ubyte2_e32 v62, v60
+	v_cvt_f32_ubyte2_e32 v63, v61
+	v_cvt_f32_ubyte3_e32 v64, v60
+	v_cvt_f32_ubyte3_e32 v65, v61
+	v_dual_fmac_f32      v57, v62, \x4 :: v_dual_fmac_f32 v58, v63, \x5
+	v_dual_fmac_f32      v57, v64, \x6 :: v_dual_fmac_f32 v58, v65, \x7
+
+	v_dual_add_f32       v63, \x0, \x1 :: v_dual_add_f32 v62, \x2, \x3
+	v_dual_add_f32       v65, \x4, \x5 :: v_dual_add_f32 v64, \x6, \x7
+	v_dual_add_f32       v63, v63, v65 :: v_dual_add_f32 v62, v62, v64
+	v_dual_add_f32       v59, v59, v63 :: v_dual_add_f32 v66, v66, v62
+.endm
+
+// Tight VOPD slot macro supporting optional Row-0 -> Row-1 reset (reset_x=1)
+.macro V24_SLOT vmc, is_last, reset_x, qa0, qa1, qa2, qa3, qb0, qb1, qb2, qb3, sc
+	s_waitcnt          vmcnt(\vmc)
+	s_waitcnt          lgkmcnt(0)
+
+	// Block 0 (2*l)
+	v_dual_mov_b32     v57, 0 :: v_dual_mov_b32 v58, 0
+	v_dual_mov_b32     v59, 0 :: v_dual_mov_b32 v66, 0
+
+	Q4_V24_WORD        \qa0, v40, v41, v42, v43, v44, v45, v46, v47
+	V12_LOAD_X_PAIR    v62, 40, 43, 44, 47, 64, 80
+
+	Q4_V24_WORD        \qa1, v48, v49, v50, v51, v52, v53, v54, v55
+	s_waitcnt          lgkmcnt(0)
+	V12_LOAD_X_PAIR    v62, 48, 51, 52, 55, 96, 112
+
+	Q4_V24_WORD        \qa2, v40, v41, v42, v43, v44, v45, v46, v47
+
+	v_xor_b32_e32      v3, 0x90, v3
+	V12_LOAD_X_PAIR    v62, 40, 43, 44, 47, 0, 16
+	s_waitcnt          lgkmcnt(2)
+
+	Q4_V24_WORD        \qa3, v48, v49, v50, v51, v52, v53, v54, v55
+	v_dual_add_f32     v57, v57, v58 :: v_dual_add_f32 v66, v66, v59
+	v_cvt_f32_f16_e32  v62, \sc\().l
+	v_fma_f32          v57, s16, v66, v57
+	v_fma_f32          v56, v62, v57, v56
+
+	V12_LOAD_X_PAIR    v62, 48, 51, 52, 55, 32, 48
+	s_waitcnt          lgkmcnt(0)
+
+	// Block 1 (2*l + 1)
+	v_dual_mov_b32     v57, 0 :: v_dual_mov_b32 v58, 0
+	v_dual_mov_b32     v59, 0 :: v_dual_mov_b32 v66, 0
+
+	Q4_V24_WORD        \qb0, v40, v41, v42, v43, v44, v45, v46, v47
+	V12_LOAD_X_PAIR    v62, 40, 43, 44, 47, 64, 80
+
+	Q4_V24_WORD        \qb1, v48, v49, v50, v51, v52, v53, v54, v55
+	s_waitcnt          lgkmcnt(0)
+	V12_LOAD_X_PAIR    v62, 48, 51, 52, 55, 96, 112
+
+	Q4_V24_WORD        \qb2, v40, v41, v42, v43, v44, v45, v46, v47
+
+.if \is_last == 0
+.if \reset_x == 1
+	v_mov_b32_e32      v3, v71
+.else
+	v_xor_b32_e32      v3, 0x90, v3
+	v_add_nc_u32_e32   v3, 8192, v3
+.endif
+	V12_LOAD_X_PAIR    v62, 40, 43, 44, 47, 0, 16
+	s_waitcnt          lgkmcnt(2)
+.else
+	s_waitcnt          lgkmcnt(0)
+.endif
+
+	Q4_V24_WORD        \qb3, v48, v49, v50, v51, v52, v53, v54, v55
+	v_dual_add_f32     v57, v57, v58 :: v_dual_add_f32 v66, v66, v59
+	v_cvt_f32_f16_e32  v62, \sc\().h
+	v_fma_f32          v57, s16, v66, v57
+	v_fma_f32          v56, v62, v57, v56
+
+.if \is_last == 0
+	V12_LOAD_X_PAIR    v62, 48, 51, 52, 55, 32, 48
+.endif
+.endm
+
+// v24a (4w R=1 tight VOPD + glc dlc slc) & v24f (same + glc slc)
+.macro DEFINE_V24_R1 kname, cpol
+	.text
+	.protected \kname
+	.globl     \kname
+	.p2align   8
+	.type      \kname,@function
+\kname:
+	s_load_b128        s[4:7],   s[0:1], 0x0
+	s_load_b128        s[8:11],  s[0:1], 0x10
+	s_load_b64         s[12:13], s[0:1], 0x20
+
+	v_lshrrev_b32_e32  v1, 5, v0
+	v_lshl_add_u32     v1, s2, 2, v1
+	v_readfirstlane_b32 s3, v1
+	v_lshlrev_b32_e32  v1, 4, v0
+
+	s_waitcnt          lgkmcnt(0)
+
+	v_add_nc_u32_e32   v36, 4096,  v1
+	v_add_nc_u32_e32   v37, 8192,  v1
+	v_add_nc_u32_e32   v38, 12288, v1
+	v_add_nc_u32_e32   v39, 16384, v1
+	v_add_nc_u32_e32   v59, 20480, v1
+
+	global_load_b128   v[4:7],   v1,  s[8:9]
+	global_load_b128   v[8:11],  v1,  s[8:9] offset:2048
+	global_load_b128   v[12:15], v36, s[8:9]
+	global_load_b128   v[16:19], v36, s[8:9] offset:2048
+
+	global_load_b128   v[20:23], v37, s[8:9]
+	global_load_b128   v[24:27], v37, s[8:9] offset:2048
+	global_load_b128   v[28:31], v38, s[8:9]
+	global_load_b128   v[32:35], v38, s[8:9] offset:2048
+
+	global_load_b128   v[40:43], v39, s[8:9]
+	global_load_b128   v[44:47], v39, s[8:9] offset:2048
+	global_load_b128   v[48:51], v59, s[8:9]
+	global_load_b128   v[52:55], v59, s[8:9] offset:2048
+
+	v_lshrrev_b32_e32  v2, 7, v1
+	v_lshrrev_b32_e32  v60, 10, v1
+	v_xor_b32_e32      v2, v2, v60
+	v_and_b32_e32      v2, 7, v2
+	v_lshlrev_b32_e32  v2, 4, v2
+	v_xor_b32_e32      v2, v1, v2
+	v_xor_b32_e32      v56, 0x20, v2
+	v_xor_b32_e32      v57, 0x40, v2
+	v_xor_b32_e32      v58, 0x60, v2
+
+	s_lshr_b32         s14, s12, 1
+	s_lshr_b32         s15, s12, 4
+	s_add_u32          s14, s14, s15
+	s_mul_i32          s17, s3, s14
+	s_mul_hi_u32       s18, s3, s14
+	s_add_u32          s4, s4, s17
+	s_addc_u32         s5, s5, s18
+
+	v_add_nc_u32_e32   v36, 24576, v1
+	v_add_nc_u32_e32   v37, 28672, v1
+
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v2,  v[4:7]
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v56, v[8:11]  offset:2048
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v57, v[12:15] offset:4096
+	s_waitcnt          vmcnt(8)
+	ds_store_b128      v58, v[16:19] offset:6144
+
+	s_waitcnt          vmcnt(7)
+	ds_store_b128      v2,  v[20:23] offset:8192
+	s_waitcnt          vmcnt(6)
+	ds_store_b128      v56, v[24:27] offset:10240
+	s_waitcnt          vmcnt(5)
+	ds_store_b128      v57, v[28:31] offset:12288
+	s_waitcnt          vmcnt(4)
+	ds_store_b128      v58, v[32:35] offset:14336
+
+	global_load_b128   v[4:7],   v36, s[8:9]
+	global_load_b128   v[8:11],  v36, s[8:9] offset:2048
+	global_load_b128   v[12:15], v37, s[8:9]
+	global_load_b128   v[16:19], v37, s[8:9] offset:2048
+
+	s_waitcnt          vmcnt(7)
+	ds_store_b128      v2,  v[40:43] offset:16384
+	s_waitcnt          vmcnt(6)
+	ds_store_b128      v56, v[44:47] offset:18432
+	s_waitcnt          vmcnt(5)
+	ds_store_b128      v57, v[48:51] offset:20480
+	s_waitcnt          vmcnt(4)
+	ds_store_b128      v58, v[52:55] offset:22528
+
+	v_and_b32_e32      v0, 31, v0
+	v_lshlrev_b32_e32  v3, 8, v0
+	v_lshrrev_b32_e32  v59, 7, v3
+	v_lshrrev_b32_e32  v60, 10, v3
+	v_xor_b32_e32      v59, v59, v60
+	v_and_b32_e32      v59, 7, v59
+	v_lshlrev_b32_e32  v59, 4, v59
+	v_or_b32_e32       v3, v3, v59
+
+	s_waitcnt          vmcnt(3)
+	ds_store_b128      v2,  v[4:7]   offset:24576
+	s_waitcnt          vmcnt(2)
+	ds_store_b128      v56, v[8:11]  offset:26624
+	s_waitcnt          vmcnt(1)
+	ds_store_b128      v57, v[12:15] offset:28672
+	s_waitcnt          vmcnt(0)
+	ds_store_b128      v58, v[16:19] offset:30720
+
+	v_lshlrev_b32_e32  v1, 4, v0
+	v_mov_b32_e32      v56, 0
+	s_mov_b32          s16, 0xc1000000
+	s_mov_b32          s19, 0x0f0f0f0f
+
+	global_load_b128   v[36:39], v1, s[4:5]             \cpol
+	global_load_b128   v[4:7],   v1, s[4:5] offset:512  \cpol
+	global_load_b128   v[8:11],  v1, s[4:5] offset:1024 \cpol
+	global_load_b128   v[12:15], v1, s[4:5] offset:1536 \cpol
+	global_load_b128   v[16:19], v1, s[4:5] offset:2048 \cpol
+	global_load_b128   v[20:23], v1, s[4:5] offset:2560 \cpol
+	global_load_b128   v[24:27], v1, s[4:5] offset:3072 \cpol
+	global_load_b128   v[28:31], v1, s[4:5] offset:3584 \cpol
+	v_add_nc_u32_e32   v1, 4096, v1
+	global_load_b128   v[32:35], v1, s[4:5]             \cpol
+
+	s_waitcnt          lgkmcnt(0)
+	s_barrier
+
+	V12_LOAD_X_PAIR    v62, 40, 43, 44, 47, 0, 16
+	V12_LOAD_X_PAIR    v62, 48, 51, 52, 55, 32, 48
+
+	V24_SLOT 6, 0, 0, v4,  v5,  v6,  v7,  v8,  v9,  v10, v11, v36
+	V24_SLOT 4, 0, 0, v12, v13, v14, v15, v16, v17, v18, v19, v37
+	V24_SLOT 2, 0, 0, v20, v21, v22, v23, v24, v25, v26, v27, v38
+	V24_SLOT 0, 1, 0, v28, v29, v30, v31, v32, v33, v34, v35, v39
+
+	DPP_WAVE32_REDUCE  v56, v62, s17, s18
+
+	v_cmpx_eq_u32_e32  0, v0
+	s_cbranch_execz    .L\kname\()_done
+	s_lshl_b32         s18, s3, 2
+	v_mov_b32_e32      v62, s18
+	global_store_b32   v62, v56, s[10:11]
+.L\kname\()_done:
+	s_endpgm
+.L\kname\()_end:
+	.size \kname, .L\kname\()_end - \kname
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel \kname
+		.amdhsa_group_segment_fixed_size 32768
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 40
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 67
+		.amdhsa_next_free_sgpr 24
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode 0
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+.endm
+
+// v24b/c: Straight-line zero-bubble R=2 (1024 WGs, 8 rows/WG, 71 VGPRs <= 72 granule)
+.macro DEFINE_V24_R2 kname, wgp_mode
+	.text
+	.protected \kname
+	.globl     \kname
+	.p2align   8
+	.type      \kname,@function
+\kname:
+	s_load_b128        s[4:7],   s[0:1], 0x0
+	s_load_b128        s[8:11],  s[0:1], 0x10
+	s_load_b64         s[12:13], s[0:1], 0x20
+
+	v_lshrrev_b32_e32  v1, 5, v0
+	v_lshl_add_u32     v1, s2, 2, v1
+	v_readfirstlane_b32 s3, v1
+	s_lshl_b32         s3, s3, 1          // R=2: row0 = (s2*4 + wave)*2
+	v_lshlrev_b32_e32  v1, 4, v0
+
+	s_waitcnt          lgkmcnt(0)
+
+	v_add_nc_u32_e32   v36, 4096,  v1
+	v_add_nc_u32_e32   v37, 8192,  v1
+	v_add_nc_u32_e32   v38, 12288, v1
+	v_add_nc_u32_e32   v39, 16384, v1
+	v_add_nc_u32_e32   v59, 20480, v1
+
+	global_load_b128   v[4:7],   v1,  s[8:9]
+	global_load_b128   v[8:11],  v1,  s[8:9] offset:2048
+	global_load_b128   v[12:15], v36, s[8:9]
+	global_load_b128   v[16:19], v36, s[8:9] offset:2048
+
+	global_load_b128   v[20:23], v37, s[8:9]
+	global_load_b128   v[24:27], v37, s[8:9] offset:2048
+	global_load_b128   v[28:31], v38, s[8:9]
+	global_load_b128   v[32:35], v38, s[8:9] offset:2048
+
+	global_load_b128   v[40:43], v39, s[8:9]
+	global_load_b128   v[44:47], v39, s[8:9] offset:2048
+	global_load_b128   v[48:51], v59, s[8:9]
+	global_load_b128   v[52:55], v59, s[8:9] offset:2048
+
+	v_lshrrev_b32_e32  v2, 7, v1
+	v_lshrrev_b32_e32  v60, 10, v1
+	v_xor_b32_e32      v2, v2, v60
+	v_and_b32_e32      v2, 7, v2
+	v_lshlrev_b32_e32  v2, 4, v2
+	v_xor_b32_e32      v2, v1, v2
+	v_xor_b32_e32      v56, 0x20, v2
+	v_xor_b32_e32      v57, 0x40, v2
+	v_xor_b32_e32      v58, 0x60, v2
+
+	// s[4:5] = Row 0 base, s[6:7] = Row 1 base (= s[4:5] + row_bytes)
+	s_lshr_b32         s14, s12, 1
+	s_lshr_b32         s15, s12, 4
+	s_add_u32          s14, s14, s15
+	s_mul_i32          s17, s3, s14
+	s_mul_hi_u32       s18, s3, s14
+	s_add_u32          s4, s4, s17
+	s_addc_u32         s5, s5, s18
+	s_add_u32          s6, s4, s14
+	s_addc_u32         s7, s5, 0
+
+	v_add_nc_u32_e32   v36, 24576, v1
+	v_add_nc_u32_e32   v37, 28672, v1
+
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v2,  v[4:7]
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v56, v[8:11]  offset:2048
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v57, v[12:15] offset:4096
+	s_waitcnt          vmcnt(8)
+	ds_store_b128      v58, v[16:19] offset:6144
+
+	s_waitcnt          vmcnt(7)
+	ds_store_b128      v2,  v[20:23] offset:8192
+	s_waitcnt          vmcnt(6)
+	ds_store_b128      v56, v[24:27] offset:10240
+	s_waitcnt          vmcnt(5)
+	ds_store_b128      v57, v[28:31] offset:12288
+	s_waitcnt          vmcnt(4)
+	ds_store_b128      v58, v[32:35] offset:14336
+
+	global_load_b128   v[4:7],   v36, s[8:9]
+	global_load_b128   v[8:11],  v36, s[8:9] offset:2048
+	global_load_b128   v[12:15], v37, s[8:9]
+	global_load_b128   v[16:19], v37, s[8:9] offset:2048
+
+	s_waitcnt          vmcnt(7)
+	ds_store_b128      v2,  v[40:43] offset:16384
+	s_waitcnt          vmcnt(6)
+	ds_store_b128      v56, v[44:47] offset:18432
+	s_waitcnt          vmcnt(5)
+	ds_store_b128      v57, v[48:51] offset:20480
+	s_waitcnt          vmcnt(4)
+	ds_store_b128      v58, v[52:55] offset:22528
+
+	v_and_b32_e32      v0, 31, v0
+	v_lshlrev_b32_e32  v3, 8, v0
+	v_lshrrev_b32_e32  v59, 7, v3
+	v_lshrrev_b32_e32  v60, 10, v3
+	v_xor_b32_e32      v59, v59, v60
+	v_and_b32_e32      v59, 7, v59
+	v_lshlrev_b32_e32  v59, 4, v59
+	v_or_b32_e32       v3, v3, v59
+	v_mov_b32_e32      v71, v3
+
+	s_waitcnt          vmcnt(3)
+	ds_store_b128      v2,  v[4:7]   offset:24576
+	s_waitcnt          vmcnt(2)
+	ds_store_b128      v56, v[8:11]  offset:26624
+	s_waitcnt          vmcnt(1)
+	ds_store_b128      v57, v[12:15] offset:28672
+	s_waitcnt          vmcnt(0)
+	ds_store_b128      v58, v[16:19] offset:30720
+
+	v_lshlrev_b32_e32  v1, 4, v0
+	v_add_nc_u32_e32   v2, 4096, v1
+	v_mov_b32_e32      v56, 0
+	s_mov_b32          s16, 0xc1000000
+	s_mov_b32          s19, 0x0f0f0f0f
+
+	// Fire Row 0 (9 x global_load_b128) BEFORE s_barrier
+	global_load_b128   v[36:39], v1, s[4:5]             glc dlc slc
+	global_load_b128   v[4:7],   v1, s[4:5] offset:512  glc dlc slc
+	global_load_b128   v[8:11],  v1, s[4:5] offset:1024 glc dlc slc
+	global_load_b128   v[12:15], v1, s[4:5] offset:1536 glc dlc slc
+	global_load_b128   v[16:19], v1, s[4:5] offset:2048 glc dlc slc
+	global_load_b128   v[20:23], v1, s[4:5] offset:2560 glc dlc slc
+	global_load_b128   v[24:27], v1, s[4:5] offset:3072 glc dlc slc
+	global_load_b128   v[28:31], v1, s[4:5] offset:3584 glc dlc slc
+	global_load_b128   v[32:35], v2, s[4:5]             glc dlc slc
+
+	s_waitcnt          lgkmcnt(0)
+	s_barrier
+
+	V12_LOAD_X_PAIR    v62, 40, 43, 44, 47, 0, 16
+	V12_LOAD_X_PAIR    v62, 48, 51, 52, 55, 32, 48
+
+	// Row 0 Slot 0 -> immediately prefetch Row 1 scales (v[67:70]) + Slot 0 (3 loads)
+	V24_SLOT 6, 0, 0, v4,  v5,  v6,  v7,  v8,  v9,  v10, v11, v36
+	global_load_b128   v[67:70], v1, s[6:7]             glc dlc slc
+	global_load_b128   v[4:7],   v1, s[6:7] offset:512  glc dlc slc
+	global_load_b128   v[8:11],  v1, s[6:7] offset:1024 glc dlc slc
+
+	// Row 0 Slot 1 -> immediately prefetch Row 1 Slot 1 (2 loads)
+	V24_SLOT 7, 0, 0, v12, v13, v14, v15, v16, v17, v18, v19, v37
+	global_load_b128   v[12:15], v1, s[6:7] offset:1536 glc dlc slc
+	global_load_b128   v[16:19], v1, s[6:7] offset:2048 glc dlc slc
+
+	// Row 0 Slot 2 -> immediately prefetch Row 1 Slot 2 (2 loads)
+	V24_SLOT 7, 0, 0, v20, v21, v22, v23, v24, v25, v26, v27, v38
+	global_load_b128   v[20:23], v1, s[6:7] offset:2560 glc dlc slc
+	global_load_b128   v[24:27], v1, s[6:7] offset:3072 glc dlc slc
+
+	// Row 0 Slot 3 (reset_x=1 prefetches Row 1 Slot 0 x!) -> prefetch Row 1 Slot 3 (2 loads)
+	V24_SLOT 7, 0, 1, v28, v29, v30, v31, v32, v33, v34, v35, v39
+	global_load_b128   v[28:31], v1, s[6:7] offset:3584 glc dlc slc
+	global_load_b128   v[32:35], v2, s[6:7]             glc dlc slc
+
+	// Reduce + store Row 0 (zero LDS, preserves exec_lo!)
+	DPP_WAVE32_REDUCE  v56, v62, s17, s18
+	s_mov_b32          s22, exec_lo
+	v_cmpx_eq_u32_e32  0, v0
+	s_cbranch_execz    .L\kname\()_skip_r0
+	s_lshl_b32         s18, s3, 2
+	v_mov_b32_e32      v62, s18
+	global_store_b32   v62, v56, s[10:11]
+.L\kname\()_skip_r0:
+	s_mov_b32          exec_lo, s22
+	s_add_u32          s3, s3, 1
+	v_mov_b32_e32      v56, 0
+
+	// Row 1 Drain (6 -> 4 -> 2 -> 0)
+	V24_SLOT 6, 0, 0, v4,  v5,  v6,  v7,  v8,  v9,  v10, v11, v67
+	V24_SLOT 4, 0, 0, v12, v13, v14, v15, v16, v17, v18, v19, v68
+	V24_SLOT 2, 0, 0, v20, v21, v22, v23, v24, v25, v26, v27, v69
+	V24_SLOT 0, 1, 0, v28, v29, v30, v31, v32, v33, v34, v35, v70
+
+	DPP_WAVE32_REDUCE  v56, v62, s17, s18
+	v_cmpx_eq_u32_e32  0, v0
+	s_cbranch_execz    .L\kname\()_done
+	s_lshl_b32         s18, s3, 2
+	v_mov_b32_e32      v62, s18
+	global_store_b32   v62, v56, s[10:11]
+.L\kname\()_done:
+	s_endpgm
+.L\kname\()_end:
+	.size \kname, .L\kname\()_end - \kname
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel \kname
+		.amdhsa_group_segment_fixed_size 32768
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 40
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 72
+		.amdhsa_next_free_sgpr 24
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode \wgp_mode
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+.endm
+
+// v24d/e: 8w (256 thr, 1024 WGs, 16 waves/CU, 2-pass LDS fill, 9xb128 + VOPD + DPP)
+.macro DEFINE_V24_8W kname, wgp_mode
+	.text
+	.protected \kname
+	.globl     \kname
+	.p2align   8
+	.type      \kname,@function
+\kname:
+	s_load_b128        s[4:7],   s[0:1], 0x0
+	s_load_b128        s[8:11],  s[0:1], 0x10
+	s_load_b64         s[12:13], s[0:1], 0x20
+
+	v_lshrrev_b32_e32  v1, 5, v0
+	v_lshl_add_u32     v1, s2, 3, v1
+	v_readfirstlane_b32 s3, v1
+	v_lshlrev_b32_e32  v1, 4, v0
+
+	s_waitcnt          lgkmcnt(0)
+
+	// Single 8-deep unrolled 32 KiB L2->LDS fill (256 thr * 16 B * 8 = 32 KiB!)
+	v_add_nc_u32_e32   v36, 4096,  v1
+	v_add_nc_u32_e32   v37, 8192,  v1
+	v_add_nc_u32_e32   v38, 12288, v1
+	v_add_nc_u32_e32   v39, 16384, v1
+	v_add_nc_u32_e32   v59, 20480, v1
+	v_add_nc_u32_e32   v60, 24576, v1
+	v_add_nc_u32_e32   v61, 28672, v1
+
+	global_load_b128   v[4:7],   v1,  s[8:9]
+	global_load_b128   v[8:11],  v36, s[8:9]
+	global_load_b128   v[12:15], v37, s[8:9]
+	global_load_b128   v[16:19], v38, s[8:9]
+	global_load_b128   v[20:23], v39, s[8:9]
+	global_load_b128   v[24:27], v59, s[8:9]
+	global_load_b128   v[28:31], v60, s[8:9]
+	global_load_b128   v[32:35], v61, s[8:9]
+
+	v_lshrrev_b32_e32  v2, 7, v1
+	v_lshrrev_b32_e32  v62, 10, v1
+	v_xor_b32_e32      v2, v2, v62
+	v_and_b32_e32      v2, 7, v2
+	v_lshlrev_b32_e32  v2, 4, v2
+	v_xor_b32_e32      v2, v1, v2
+	v_xor_b32_e32      v56, 0x40, v2
+
+	s_lshr_b32         s14, s12, 1
+	s_lshr_b32         s15, s12, 4
+	s_add_u32          s14, s14, s15
+	s_mul_i32          s17, s3, s14
+	s_mul_hi_u32       s18, s3, s14
+	s_add_u32          s4, s4, s17
+	s_addc_u32         s5, s5, s18
+
+	v_and_b32_e32      v0, 31, v0
+	v_lshlrev_b32_e32  v3, 8, v0
+	v_lshrrev_b32_e32  v62, 7, v3
+	v_lshrrev_b32_e32  v63, 10, v3
+	v_xor_b32_e32      v62, v62, v63
+	v_and_b32_e32      v62, 7, v62
+	v_lshlrev_b32_e32  v62, 4, v62
+	v_or_b32_e32       v3, v3, v62
+
+	s_waitcnt          vmcnt(7)
+	ds_store_b128      v2,  v[4:7]
+	s_waitcnt          vmcnt(6)
+	ds_store_b128      v56, v[8:11]  offset:4096
+	s_waitcnt          vmcnt(5)
+	ds_store_b128      v2,  v[12:15] offset:8192
+	s_waitcnt          vmcnt(4)
+	ds_store_b128      v56, v[16:19] offset:12288
+	s_waitcnt          vmcnt(3)
+	ds_store_b128      v2,  v[20:23] offset:16384
+	s_waitcnt          vmcnt(2)
+	ds_store_b128      v56, v[24:27] offset:20480
+	s_waitcnt          vmcnt(1)
+	ds_store_b128      v2,  v[28:31] offset:24576
+	s_waitcnt          vmcnt(0)
+	ds_store_b128      v56, v[32:35] offset:28672
+
+	v_lshlrev_b32_e32  v1, 4, v0
+	v_mov_b32_e32      v56, 0
+	s_mov_b32          s16, 0xc1000000
+	s_mov_b32          s19, 0x0f0f0f0f
+
+	global_load_b128   v[36:39], v1, s[4:5]             glc dlc slc
+	global_load_b128   v[4:7],   v1, s[4:5] offset:512  glc dlc slc
+	global_load_b128   v[8:11],  v1, s[4:5] offset:1024 glc dlc slc
+	global_load_b128   v[12:15], v1, s[4:5] offset:1536 glc dlc slc
+	global_load_b128   v[16:19], v1, s[4:5] offset:2048 glc dlc slc
+	global_load_b128   v[20:23], v1, s[4:5] offset:2560 glc dlc slc
+	global_load_b128   v[24:27], v1, s[4:5] offset:3072 glc dlc slc
+	global_load_b128   v[28:31], v1, s[4:5] offset:3584 glc dlc slc
+	v_add_nc_u32_e32   v1, 4096, v1
+	global_load_b128   v[32:35], v1, s[4:5]             glc dlc slc
+
+	s_waitcnt          lgkmcnt(0)
+	s_barrier
+
+	V12_LOAD_X_PAIR    v62, 40, 43, 44, 47, 0, 16
+	V12_LOAD_X_PAIR    v62, 48, 51, 52, 55, 32, 48
+
+	V24_SLOT 6, 0, 0, v4,  v5,  v6,  v7,  v8,  v9,  v10, v11, v36
+	V24_SLOT 4, 0, 0, v12, v13, v14, v15, v16, v17, v18, v19, v37
+	V24_SLOT 2, 0, 0, v20, v21, v22, v23, v24, v25, v26, v27, v38
+	V24_SLOT 0, 1, 0, v28, v29, v30, v31, v32, v33, v34, v35, v39
+
+	DPP_WAVE32_REDUCE  v56, v62, s17, s18
+
+	v_cmpx_eq_u32_e32  0, v0
+	s_cbranch_execz    .L\kname\()_done
+	s_lshl_b32         s18, s3, 2
+	v_mov_b32_e32      v62, s18
+	global_store_b32   v62, v56, s[10:11]
+.L\kname\()_done:
+	s_endpgm
+.L\kname\()_end:
+	.size \kname, .L\kname\()_end - \kname
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel \kname
+		.amdhsa_group_segment_fixed_size 32768
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 40
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 67
+		.amdhsa_next_free_sgpr 24
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode \wgp_mode
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+.endm
+
+DEFINE_V24_R1 gemv_q4_split_v24a, "glc dlc slc"
+DEFINE_V24_R2 gemv_q4_split_v24b, 0
+DEFINE_V24_R2 gemv_q4_split_v24c, 1
+DEFINE_V24_8W gemv_q4_split_v24d, 0
+DEFINE_V24_8W gemv_q4_split_v24e, 1
+DEFINE_V24_R1 gemv_q4_split_v24f, "glc slc"
+
+// ============================================================================
+// Kernels 58-62 (v25b..v25f): Single 16-deep L2->LDS burst (ALL 32 KiB of x in
+//   v[4:67] at once!) + ALL 9 LPDDR5X weight+scale b128 loads fired EARLY into
+//   v[4:39] BEFORE the last 7 x loads (v[40:67]) even finish draining to LDS!
+//   72 VGPRs exact (same 72-VGPR granule -> 2 WGs/CU = 8 waves/CU).
+// ============================================================================
+.macro V24_SLOT_EARLY vmc_a, vmc_b, is_last, qa0, qa1, qa2, qa3, qb0, qb1, qb2, qb3, sc
+	s_waitcnt          vmcnt(\vmc_a)
+	s_waitcnt          lgkmcnt(0)
+
+	v_dual_mov_b32     v57, 0 :: v_dual_mov_b32 v58, 0
+	v_dual_mov_b32     v59, 0 :: v_dual_mov_b32 v66, 0
+
+	Q4_V24_WORD        \qa0, v40, v41, v42, v43, v44, v45, v46, v47
+	V12_LOAD_X_PAIR    v62, 40, 43, 44, 47, 64, 80
+
+	Q4_V24_WORD        \qa1, v48, v49, v50, v51, v52, v53, v54, v55
+	s_waitcnt          lgkmcnt(0)
+	V12_LOAD_X_PAIR    v62, 48, 51, 52, 55, 96, 112
+
+	Q4_V24_WORD        \qa2, v40, v41, v42, v43, v44, v45, v46, v47
+
+	v_xor_b32_e32      v3, 0x90, v3
+	V12_LOAD_X_PAIR    v62, 40, 43, 44, 47, 0, 16
+	s_waitcnt          lgkmcnt(2)
+
+	Q4_V24_WORD        \qa3, v48, v49, v50, v51, v52, v53, v54, v55
+	v_dual_add_f32     v57, v57, v58 :: v_dual_add_f32 v66, v66, v59
+.if \vmc_b != \vmc_a
+	s_waitcnt          vmcnt(\vmc_b)
+.endif
+	v_cvt_f32_f16_e32  v62, \sc\().l
+	v_fma_f32          v57, s16, v66, v57
+	v_fma_f32          v56, v62, v57, v56
+
+	V12_LOAD_X_PAIR    v62, 48, 51, 52, 55, 32, 48
+	s_waitcnt          lgkmcnt(0)
+
+	v_dual_mov_b32     v57, 0 :: v_dual_mov_b32 v58, 0
+	v_dual_mov_b32     v59, 0 :: v_dual_mov_b32 v66, 0
+
+	Q4_V24_WORD        \qb0, v40, v41, v42, v43, v44, v45, v46, v47
+	V12_LOAD_X_PAIR    v62, 40, 43, 44, 47, 64, 80
+
+	Q4_V24_WORD        \qb1, v48, v49, v50, v51, v52, v53, v54, v55
+	s_waitcnt          lgkmcnt(0)
+	V12_LOAD_X_PAIR    v62, 48, 51, 52, 55, 96, 112
+
+	Q4_V24_WORD        \qb2, v40, v41, v42, v43, v44, v45, v46, v47
+
+.if \is_last == 0
+	v_xor_b32_e32      v3, 0x90, v3
+	v_add_nc_u32_e32   v3, 8192, v3
+	V12_LOAD_X_PAIR    v62, 40, 43, 44, 47, 0, 16
+	s_waitcnt          lgkmcnt(2)
+.else
+	s_waitcnt          lgkmcnt(0)
+.endif
+
+	Q4_V24_WORD        \qb3, v48, v49, v50, v51, v52, v53, v54, v55
+	v_dual_add_f32     v57, v57, v58 :: v_dual_add_f32 v66, v66, v59
+	v_cvt_f32_f16_e32  v62, \sc\().h
+	v_fma_f32          v57, s16, v66, v57
+	v_fma_f32          v56, v62, v57, v56
+
+.if \is_last == 0
+	V12_LOAD_X_PAIR    v62, 48, 51, 52, 55, 32, 48
+.endif
+.endm
+
+.macro DEFINE_V25_16BURST kname, wgp_mode, early_vm, cpol
+	.text
+	.protected \kname
+	.globl     \kname
+	.p2align   8
+	.type      \kname,@function
+\kname:
+	s_load_b128        s[4:7],   s[0:1], 0x0
+	s_load_b128        s[8:11],  s[0:1], 0x10
+	s_load_b64         s[12:13], s[0:1], 0x20
+
+	v_lshrrev_b32_e32  v1, 5, v0
+	v_lshl_add_u32     v1, s2, 2, v1
+	v_readfirstlane_b32 s3, v1
+	v_lshlrev_b32_e32  v1, 4, v0
+
+	// Precompute all 7 base offsets into v68..v71 (reused cleanly)
+	v_add_nc_u32_e32   v68, 4096,  v1
+	v_add_nc_u32_e32   v69, 8192,  v1
+	v_add_nc_u32_e32   v70, 12288, v1
+	v_add_nc_u32_e32   v71, 16384, v1
+
+	s_waitcnt          lgkmcnt(0)
+
+	// SINGLE 16-DEEP L2 BURST: ALL 32 KiB of x in flight at once in v[4:67]!
+	global_load_b128   v[4:7],   v1,  s[8:9]
+	global_load_b128   v[8:11],  v1,  s[8:9] offset:2048
+	global_load_b128   v[12:15], v68, s[8:9]
+	global_load_b128   v[16:19], v68, s[8:9] offset:2048
+
+	global_load_b128   v[20:23], v69, s[8:9]
+	global_load_b128   v[24:27], v69, s[8:9] offset:2048
+	global_load_b128   v[28:31], v70, s[8:9]
+	global_load_b128   v[32:35], v70, s[8:9] offset:2048
+
+	v_add_nc_u32_e32   v68, 16384, v68
+	v_add_nc_u32_e32   v69, 16384, v69
+	v_add_nc_u32_e32   v70, 16384, v70
+
+	global_load_b128   v[36:39], v71, s[8:9]
+	global_load_b128   v[40:43], v71, s[8:9] offset:2048
+	global_load_b128   v[44:47], v68, s[8:9]
+	global_load_b128   v[48:51], v68, s[8:9] offset:2048
+
+	global_load_b128   v[52:55], v69, s[8:9]
+	global_load_b128   v[56:59], v69, s[8:9] offset:2048
+	global_load_b128   v[60:63], v70, s[8:9]
+	global_load_b128   v[64:67], v70, s[8:9] offset:2048
+
+	// While all 16 L2 loads are in flight: compute swizzle + row base + lane v1/v3!
+	v_lshrrev_b32_e32  v2,  7, v1
+	v_lshrrev_b32_e32  v71, 10, v1
+	v_xor_b32_e32      v2,  v2, v71
+	v_and_b32_e32      v2,  7, v2
+	v_lshlrev_b32_e32  v2,  4, v2
+	v_xor_b32_e32      v2,  v1, v2
+	v_xor_b32_e32      v68, 0x20, v2
+	v_xor_b32_e32      v69, 0x40, v2
+	v_xor_b32_e32      v70, 0x60, v2
+
+	s_lshr_b32         s14, s12, 1
+	s_lshr_b32         s15, s12, 4
+	s_add_u32          s14, s14, s15
+	s_mul_i32          s17, s3, s14
+	s_mul_hi_u32       s18, s3, s14
+	s_add_u32          s4, s4, s17
+	s_addc_u32         s5, s5, s18
+
+	v_and_b32_e32      v0, 31, v0
+	v_lshlrev_b32_e32  v1, 4, v0
+	v_lshlrev_b32_e32  v3, 8, v0
+
+	s_waitcnt          vmcnt(15)
+	ds_store_b128      v2,  v[4:7]
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v68, v[8:11]  offset:2048
+	s_waitcnt          vmcnt(13)
+	ds_store_b128      v69, v[12:15] offset:4096
+	s_waitcnt          vmcnt(12)
+	ds_store_b128      v70, v[16:19] offset:6144
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v2,  v[20:23] offset:8192
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v68, v[24:27] offset:10240
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v69, v[28:31] offset:12288
+	s_waitcnt          vmcnt(8)
+	ds_store_b128      v70, v[32:35] offset:14336
+	s_waitcnt          vmcnt(7)
+	ds_store_b128      v2,  v[36:39] offset:16384
+
+	// v[4:39] IS NOW 100% FREE! Fire ALL 9 weight+scale loads EARLY while v[40:67] drain!
+	// Put v[4:7] first, v[8:11] second, v[36:39] (scales) third (zero WAR hazard with ds_store v[36:39]!)
+	global_load_b128   v[4:7],   v1, s[4:5] offset:512  \cpol
+	global_load_b128   v[8:11],  v1, s[4:5] offset:1024 \cpol
+	global_load_b128   v[36:39], v1, s[4:5]             \cpol
+	global_load_b128   v[12:15], v1, s[4:5] offset:1536 \cpol
+	global_load_b128   v[16:19], v1, s[4:5] offset:2048 \cpol
+	global_load_b128   v[20:23], v1, s[4:5] offset:2560 \cpol
+	global_load_b128   v[24:27], v1, s[4:5] offset:3072 \cpol
+	global_load_b128   v[28:31], v1, s[4:5] offset:3584 \cpol
+	v_add_nc_u32_e32   v1, 4096, v1
+	global_load_b128   v[32:35], v1, s[4:5]             \cpol
+
+	// Drain remaining 7 older x loads (v[40:67]) in strict FIFO order (vmcnt 15..9)!
+	s_waitcnt          vmcnt(15)
+	ds_store_b128      v68, v[40:43] offset:18432
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v69, v[44:47] offset:20480
+	s_waitcnt          vmcnt(13)
+	ds_store_b128      v70, v[48:51] offset:22528
+	s_waitcnt          vmcnt(12)
+	ds_store_b128      v2,  v[52:55] offset:24576
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v68, v[56:59] offset:26624
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v69, v[60:63] offset:28672
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v70, v[64:67] offset:30720
+
+	// Finish v3 swizzle cleanly now that v[40:67] are free
+	v_lshrrev_b32_e32  v59, 7, v3
+	v_lshrrev_b32_e32  v60, 10, v3
+	v_xor_b32_e32      v59, v59, v60
+	v_and_b32_e32      v59, 7, v59
+	v_lshlrev_b32_e32  v59, 4, v59
+	v_or_b32_e32       v3, v3, v59
+
+	v_mov_b32_e32      v56, 0
+	s_mov_b32          s16, 0xc1000000
+	s_mov_b32          s19, 0x0f0f0f0f
+
+	s_waitcnt          lgkmcnt(0)
+	s_barrier
+
+	V12_LOAD_X_PAIR    v62, 40, 43, 44, 47, 0, 16
+	V12_LOAD_X_PAIR    v62, 48, 51, 52, 55, 32, 48
+
+.if \early_vm == 1
+	// Note load order: #1=slot0_qa, #2=slot0_qb, #3=scales -> slot0 qa ready at vmcnt(8), scales+qb at vmcnt(6)!
+	V24_SLOT_EARLY 8, 6, 0, v4,  v5,  v6,  v7,  v8,  v9,  v10, v11, v36
+	V24_SLOT_EARLY 5, 4, 0, v12, v13, v14, v15, v16, v17, v18, v19, v37
+	V24_SLOT_EARLY 3, 2, 0, v20, v21, v22, v23, v24, v25, v26, v27, v38
+	V24_SLOT_EARLY 1, 0, 1, v28, v29, v30, v31, v32, v33, v34, v35, v39
+.else
+	V24_SLOT 6, 0, 0, v4,  v5,  v6,  v7,  v8,  v9,  v10, v11, v36
+	V24_SLOT 4, 0, 0, v12, v13, v14, v15, v16, v17, v18, v19, v37
+	V24_SLOT 2, 0, 0, v20, v21, v22, v23, v24, v25, v26, v27, v38
+	V24_SLOT 0, 1, 0, v28, v29, v30, v31, v32, v33, v34, v35, v39
+.endif
+
+	DPP_WAVE32_REDUCE  v56, v62, s17, s18
+
+	v_cmpx_eq_u32_e32  0, v0
+	s_cbranch_execz    .L\kname\()_done
+	s_lshl_b32         s18, s3, 2
+	v_mov_b32_e32      v62, s18
+	global_store_b32   v62, v56, s[10:11]
+.L\kname\()_done:
+	s_endpgm
+.L\kname\()_end:
+	.size \kname, .L\kname\()_end - \kname
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel \kname
+		.amdhsa_group_segment_fixed_size 32768
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 40
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 72
+		.amdhsa_next_free_sgpr 24
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode \wgp_mode
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+.endm
+
+DEFINE_V25_16BURST gemv_q4_split_v25b, 0, 0, "glc dlc slc"
+DEFINE_V25_16BURST gemv_q4_split_v25c, 0, 0, "glc slc"
+DEFINE_V25_16BURST gemv_q4_split_v25d, 0, 0, "slc"
+DEFINE_V25_16BURST gemv_q4_split_v25e, 1, 0, "glc dlc slc"
+DEFINE_V25_16BURST gemv_q4_split_v25f, 0, 1, "glc dlc slc"
+
+// ============================================================================
+// Kernels 63-64 (v26a/v26b): Progressive rolling x-drain / weight-issue!
+//   Fires w0 (all 4 slots' scales -> v[4:7]) after ONLY 2 of the 16 x loads
+//   return, then keeps vmcnt pinned at 15 while rolling ds_store + weight issue!
+//   1-slot lag between ds_store and global_load guarantees zero WAR hazard.
+// ============================================================================
+.macro DEFINE_V26_PROG kname, wgp_mode, cpol
+	.text
+	.protected \kname
+	.globl     \kname
+	.p2align   8
+	.type      \kname,@function
+\kname:
+	s_load_b128        s[4:7],   s[0:1], 0x0
+	s_load_b128        s[8:11],  s[0:1], 0x10
+	s_load_b64         s[12:13], s[0:1], 0x20
+
+	v_lshrrev_b32_e32  v1, 5, v0
+	v_lshl_add_u32     v1, s2, 2, v1
+	v_readfirstlane_b32 s3, v1
+	v_lshlrev_b32_e32  v1, 4, v0
+
+	v_add_nc_u32_e32   v68, 4096,  v1
+	v_add_nc_u32_e32   v69, 8192,  v1
+	v_add_nc_u32_e32   v70, 12288, v1
+	v_add_nc_u32_e32   v71, 16384, v1
+
+	s_waitcnt          lgkmcnt(0)
+
+	// Single 16-deep L2 burst: ALL 32 KiB of x in flight in v[4:67]!
+	global_load_b128   v[4:7],   v1,  s[8:9]
+	global_load_b128   v[8:11],  v1,  s[8:9] offset:2048
+	global_load_b128   v[12:15], v68, s[8:9]
+	global_load_b128   v[16:19], v68, s[8:9] offset:2048
+
+	global_load_b128   v[20:23], v69, s[8:9]
+	global_load_b128   v[24:27], v69, s[8:9] offset:2048
+	global_load_b128   v[28:31], v70, s[8:9]
+	global_load_b128   v[32:35], v70, s[8:9] offset:2048
+
+	v_add_nc_u32_e32   v68, 16384, v68
+	v_add_nc_u32_e32   v69, 16384, v69
+	v_add_nc_u32_e32   v70, 16384, v70
+
+	global_load_b128   v[36:39], v71, s[8:9]
+	global_load_b128   v[40:43], v71, s[8:9] offset:2048
+	global_load_b128   v[44:47], v68, s[8:9]
+	global_load_b128   v[48:51], v68, s[8:9] offset:2048
+
+	global_load_b128   v[52:55], v69, s[8:9]
+	global_load_b128   v[56:59], v69, s[8:9] offset:2048
+	global_load_b128   v[60:63], v70, s[8:9]
+	global_load_b128   v[64:67], v70, s[8:9] offset:2048
+
+	// Compute swizzle + row base + lane v1/v3 while L2 serves x
+	v_lshrrev_b32_e32  v2,  7, v1
+	v_lshrrev_b32_e32  v71, 10, v1
+	v_xor_b32_e32      v2,  v2, v71
+	v_and_b32_e32      v2,  7, v2
+	v_lshlrev_b32_e32  v2,  4, v2
+	v_xor_b32_e32      v2,  v1, v2
+	v_xor_b32_e32      v68, 0x20, v2
+	v_xor_b32_e32      v69, 0x40, v2
+	v_xor_b32_e32      v70, 0x60, v2
+
+	s_lshr_b32         s14, s12, 1
+	s_lshr_b32         s15, s12, 4
+	s_add_u32          s14, s14, s15
+	s_mul_i32          s17, s3, s14
+	s_mul_hi_u32       s18, s3, s14
+	s_add_u32          s4, s4, s17
+	s_addc_u32         s5, s5, s18
+
+	v_and_b32_e32      v0, 31, v0
+	v_lshlrev_b32_e32  v1, 4, v0
+	v_add_nc_u32_e32   v71, 4096, v1
+	v_lshlrev_b32_e32  v3, 8, v0
+
+	// Progressive rolling drain of x + immediate weight issue (1-slot lag -> 0 WAR hazard!)
+	// Queue starts: [x0..x15] (16)
+	s_waitcnt          vmcnt(15)
+	ds_store_b128      v2,  v[4:7]
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v68, v[8:11]  offset:2048
+	global_load_b128   v[4:7],   v1, s[4:5]             \cpol   // w0 = all 4 scales! (15)
+
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v69, v[12:15] offset:4096
+	global_load_b128   v[8:11],  v1, s[4:5] offset:512  \cpol   // w1 = slot0 qa (15)
+
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v70, v[16:19] offset:6144
+	global_load_b128   v[12:15], v1, s[4:5] offset:1024 \cpol   // w2 = slot0 qb (15)
+
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v2,  v[20:23] offset:8192
+	global_load_b128   v[16:19], v1, s[4:5] offset:1536 \cpol   // w3 = slot1 qa (15)
+
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v68, v[24:27] offset:10240
+	global_load_b128   v[20:23], v1, s[4:5] offset:2048 \cpol   // w4 = slot1 qb (15)
+
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v69, v[28:31] offset:12288
+	global_load_b128   v[24:27], v1, s[4:5] offset:2560 \cpol   // w5 = slot2 qa (15)
+
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v70, v[32:35] offset:14336
+	global_load_b128   v[28:31], v1, s[4:5] offset:3072 \cpol   // w6 = slot2 qb (15)
+
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v2,  v[36:39] offset:16384
+	global_load_b128   v[32:35], v1, s[4:5] offset:3584 \cpol   // w7 = slot3 qa (15)
+
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v68, v[40:43] offset:18432
+	global_load_b128   v[36:39], v71, s[4:5]            \cpol   // w8 = slot3 qb (15)
+
+	// Drain last 6 older x loads (x10..x15 -> v[44:67]) while all 9 weights fly!
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v69, v[44:47] offset:20480
+	s_waitcnt          vmcnt(13)
+	ds_store_b128      v70, v[48:51] offset:22528
+	s_waitcnt          vmcnt(12)
+	ds_store_b128      v2,  v[52:55] offset:24576
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v68, v[56:59] offset:26624
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v69, v[60:63] offset:28672
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v70, v[64:67] offset:30720
+
+	v_lshrrev_b32_e32  v59, 7, v3
+	v_lshrrev_b32_e32  v60, 10, v3
+	v_xor_b32_e32      v59, v59, v60
+	v_and_b32_e32      v59, 7, v59
+	v_lshlrev_b32_e32  v59, 4, v59
+	v_or_b32_e32       v3, v3, v59
+
+	v_mov_b32_e32      v56, 0
+	s_mov_b32          s16, 0xc1000000
+	s_mov_b32          s19, 0x0f0f0f0f
+
+	s_waitcnt          lgkmcnt(0)
+	s_barrier
+
+	V12_LOAD_X_PAIR    v62, 40, 43, 44, 47, 0, 16
+	V12_LOAD_X_PAIR    v62, 48, 51, 52, 55, 32, 48
+
+	// w0=v[4:7] scales; w1..w8 = v[8:39] slots 0..3 qa/qb!
+	V24_SLOT 6, 0, 0, v8,  v9,  v10, v11, v12, v13, v14, v15, v4
+	V24_SLOT 4, 0, 0, v16, v17, v18, v19, v20, v21, v22, v23, v5
+	V24_SLOT 2, 0, 0, v24, v25, v26, v27, v28, v29, v30, v31, v6
+	V24_SLOT 0, 1, 0, v32, v33, v34, v35, v36, v37, v38, v39, v7
+
+	DPP_WAVE32_REDUCE  v56, v62, s17, s18
+
+	v_cmpx_eq_u32_e32  0, v0
+	s_cbranch_execz    .L\kname\()_done
+	s_lshl_b32         s18, s3, 2
+	v_mov_b32_e32      v62, s18
+	global_store_b32   v62, v56, s[10:11]
+.L\kname\()_done:
+	s_endpgm
+.L\kname\()_end:
+	.size \kname, .L\kname\()_end - \kname
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel \kname
+		.amdhsa_group_segment_fixed_size 32768
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 40
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 72
+		.amdhsa_next_free_sgpr 24
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode \wgp_mode
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+.endm
+
+DEFINE_V26_PROG gemv_q4_split_v26a, 0, "glc dlc slc"
+DEFINE_V26_PROG gemv_q4_split_v26b, 1, "glc dlc slc"
+
+// ============================================================================
+// Kernel 65 (v25b_r6): Exact Round-6 v25b (with the 4 v_lshrrev_b32 before
+//   vmcnt(15)) to isolate whether those 4 ops / alignment produced 244.0 GB/s!
+// ============================================================================
+	.text
+	.protected gemv_q4_split_v25b_r6
+	.globl     gemv_q4_split_v25b_r6
+	.p2align   8
+	.type      gemv_q4_split_v25b_r6,@function
+gemv_q4_split_v25b_r6:
+	s_load_b128        s[4:7],   s[0:1], 0x0
+	s_load_b128        s[8:11],  s[0:1], 0x10
+	s_load_b64         s[12:13], s[0:1], 0x20
+
+	v_lshrrev_b32_e32  v1, 5, v0
+	v_lshl_add_u32     v1, s2, 2, v1
+	v_readfirstlane_b32 s3, v1
+	v_lshlrev_b32_e32  v1, 4, v0
+
+	v_add_nc_u32_e32   v68, 4096,  v1
+	v_add_nc_u32_e32   v69, 8192,  v1
+	v_add_nc_u32_e32   v70, 12288, v1
+	v_add_nc_u32_e32   v71, 16384, v1
+
+	s_waitcnt          lgkmcnt(0)
+
+	global_load_b128   v[4:7],   v1,  s[8:9]
+	global_load_b128   v[8:11],  v1,  s[8:9] offset:2048
+	global_load_b128   v[12:15], v68, s[8:9]
+	global_load_b128   v[16:19], v68, s[8:9] offset:2048
+
+	global_load_b128   v[20:23], v69, s[8:9]
+	global_load_b128   v[24:27], v69, s[8:9] offset:2048
+	global_load_b128   v[28:31], v70, s[8:9]
+	global_load_b128   v[32:35], v70, s[8:9] offset:2048
+
+	v_add_nc_u32_e32   v68, 16384, v68
+	v_add_nc_u32_e32   v69, 16384, v69
+	v_add_nc_u32_e32   v70, 16384, v70
+
+	global_load_b128   v[36:39], v71, s[8:9]
+	global_load_b128   v[40:43], v71, s[8:9] offset:2048
+	global_load_b128   v[44:47], v68, s[8:9]
+	global_load_b128   v[48:51], v68, s[8:9] offset:2048
+
+	global_load_b128   v[52:55], v69, s[8:9]
+	global_load_b128   v[56:59], v69, s[8:9] offset:2048
+	global_load_b128   v[60:63], v70, s[8:9]
+	global_load_b128   v[64:67], v70, s[8:9] offset:2048
+
+	v_lshrrev_b32_e32  v2,  7, v1
+	v_lshrrev_b32_e32  v71, 10, v1
+	v_xor_b32_e32      v2,  v2, v71
+	v_and_b32_e32      v2,  7, v2
+	v_lshlrev_b32_e32  v2,  4, v2
+	v_xor_b32_e32      v2,  v1, v2
+	v_xor_b32_e32      v68, 0x20, v2
+	v_xor_b32_e32      v69, 0x40, v2
+	v_xor_b32_e32      v70, 0x60, v2
+
+	s_lshr_b32         s14, s12, 1
+	s_lshr_b32         s15, s12, 4
+	s_add_u32          s14, s14, s15
+	s_mul_i32          s17, s3, s14
+	s_mul_hi_u32       s18, s3, s14
+	s_add_u32          s4, s4, s17
+	s_addc_u32         s5, s5, s18
+
+	v_and_b32_e32      v0, 31, v0
+	v_lshlrev_b32_e32  v1, 4, v0
+	v_lshlrev_b32_e32  v3, 8, v0
+	v_lshrrev_b32_e32  v71, 7, v3
+	v_lshrrev_b32_e32  v71, 3, v71
+	v_lshrrev_b32_e32  v71, 7, v3
+	v_lshrrev_b32_e32  v71, 3, v1
+
+	s_waitcnt          vmcnt(15)
+	ds_store_b128      v2,  v[4:7]
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v68, v[8:11]  offset:2048
+	s_waitcnt          vmcnt(13)
+	ds_store_b128      v69, v[12:15] offset:4096
+	s_waitcnt          vmcnt(12)
+	ds_store_b128      v70, v[16:19] offset:6144
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v2,  v[20:23] offset:8192
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v68, v[24:27] offset:10240
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v69, v[28:31] offset:12288
+	s_waitcnt          vmcnt(8)
+	ds_store_b128      v70, v[32:35] offset:14336
+	s_waitcnt          vmcnt(7)
+	ds_store_b128      v2,  v[36:39] offset:16384
+
+	global_load_b128   v[4:7],   v1, s[4:5] offset:512  glc dlc slc
+	global_load_b128   v[8:11],  v1, s[4:5] offset:1024 glc dlc slc
+	global_load_b128   v[36:39], v1, s[4:5]             glc dlc slc
+	global_load_b128   v[12:15], v1, s[4:5] offset:1536 glc dlc slc
+	global_load_b128   v[16:19], v1, s[4:5] offset:2048 glc dlc slc
+	global_load_b128   v[20:23], v1, s[4:5] offset:2560 glc dlc slc
+	global_load_b128   v[24:27], v1, s[4:5] offset:3072 glc dlc slc
+	global_load_b128   v[28:31], v1, s[4:5] offset:3584 glc dlc slc
+	v_add_nc_u32_e32   v1, 4096, v1
+	global_load_b128   v[32:35], v1, s[4:5]             glc dlc slc
+
+	s_waitcnt          vmcnt(15)
+	ds_store_b128      v68, v[40:43] offset:18432
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v69, v[44:47] offset:20480
+	s_waitcnt          vmcnt(13)
+	ds_store_b128      v70, v[48:51] offset:22528
+	s_waitcnt          vmcnt(12)
+	ds_store_b128      v2,  v[52:55] offset:24576
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v68, v[56:59] offset:26624
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v69, v[60:63] offset:28672
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v70, v[64:67] offset:30720
+
+	v_lshrrev_b32_e32  v59, 7, v3
+	v_lshrrev_b32_e32  v60, 10, v3
+	v_xor_b32_e32      v59, v59, v60
+	v_and_b32_e32      v59, 7, v59
+	v_lshlrev_b32_e32  v59, 4, v59
+	v_or_b32_e32       v3, v3, v59
+
+	v_mov_b32_e32      v56, 0
+	s_mov_b32          s16, 0xc1000000
+	s_mov_b32          s19, 0x0f0f0f0f
+
+	s_waitcnt          lgkmcnt(0)
+	s_barrier
+
+	V12_LOAD_X_PAIR    v62, 40, 43, 44, 47, 0, 16
+	V12_LOAD_X_PAIR    v62, 48, 51, 52, 55, 32, 48
+
+	V24_SLOT 6, 0, 0, v4,  v5,  v6,  v7,  v8,  v9,  v10, v11, v36
+	V24_SLOT 4, 0, 0, v12, v13, v14, v15, v16, v17, v18, v19, v37
+	V24_SLOT 2, 0, 0, v20, v21, v22, v23, v24, v25, v26, v27, v38
+	V24_SLOT 0, 1, 0, v28, v29, v30, v31, v32, v33, v34, v35, v39
+
+	DPP_WAVE32_REDUCE  v56, v62, s17, s18
+
+	v_cmpx_eq_u32_e32  0, v0
+	s_cbranch_execz    .Lv25b_r6_done
+	s_lshl_b32         s18, s3, 2
+	v_mov_b32_e32      v62, s18
+	global_store_b32   v62, v56, s[10:11]
+.Lv25b_r6_done:
+	s_endpgm
+.Lv25b_r6_end:
+	.size gemv_q4_split_v25b_r6, .Lv25b_r6_end - gemv_q4_split_v25b_r6
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel gemv_q4_split_v25b_r6
+		.amdhsa_group_segment_fixed_size 32768
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 40
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 72
+		.amdhsa_next_free_sgpr 24
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode 0
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+
+// ============================================================================
+// Kernels 66-68 (v27a/b/c): Zero-RAW-stall Q4_V27_WORD (uses free v68..v71
+//   for 4-accum dot + interleaved sum_x) + strictly monotonic 0..4096 weight
+//   issue, sweeping weight-issue point:
+//   - v27a: fire 9 monotonic weights after 9 x-loads (v[4:39] free, w0..w8)
+//   - v27b: fire 9 monotonic weights after 12 x-loads (zero WAR margin +4)
+//   - v27c: fire 9 monotonic weights after all 16 x-loads (pure 16-burst x)
+// ============================================================================
+.macro Q4_V27_WORD qreg, x0, x1, x2, x3, x4, x5, x6, x7
+	// v57(odd)/v58(even)=dotA, v69(odd)/v68(even)=dotB, v59(odd)/v66(even)=sumx
+	// v71(odd)/v70(even)=sumx_tmp, v62..v65=cvt_tmp -> 0 RAW stalls, 0 bank conflicts!
+	v_and_b32_e32        v60, s19, \qreg
+	v_lshrrev_b32_e32    v61, 4, \qreg
+	v_dual_add_f32       v71, \x0, \x1 :: v_dual_add_f32 v70, \x2, \x3
+	v_and_b32_e32        v61, s19, v61
+
+	v_cvt_f32_ubyte0_e32 v62, v60
+	v_cvt_f32_ubyte0_e32 v63, v61
+	v_cvt_f32_ubyte1_e32 v64, v60
+	v_cvt_f32_ubyte1_e32 v65, v61
+	v_dual_fmac_f32      v57, v62, \x0 :: v_dual_fmac_f32 v58, v63, \x1
+	v_dual_add_f32       v63, \x4, \x5 :: v_dual_add_f32 v62, \x6, \x7
+	v_dual_fmac_f32      v69, v64, \x2 :: v_dual_fmac_f32 v68, v65, \x3
+
+	v_cvt_f32_ubyte2_e32 v64, v60
+	v_cvt_f32_ubyte2_e32 v65, v61
+	v_dual_add_f32       v71, v71, v63 :: v_dual_add_f32 v70, v70, v62
+	v_cvt_f32_ubyte3_e32 v62, v60
+	v_cvt_f32_ubyte3_e32 v63, v61
+	v_dual_fmac_f32      v57, v64, \x4 :: v_dual_fmac_f32 v58, v65, \x5
+	v_dual_add_f32       v59, v59, v71 :: v_dual_add_f32 v66, v66, v70
+	v_dual_fmac_f32      v69, v62, \x6 :: v_dual_fmac_f32 v68, v63, \x7
+.endm
+
+.macro V27_SLOT vmc, is_last, qa0, qa1, qa2, qa3, qb0, qb1, qb2, qb3, sc
+	s_waitcnt          vmcnt(\vmc)
+	s_waitcnt          lgkmcnt(0)
+
+	// Block 0 (2*l)
+	v_dual_mov_b32     v57, 0 :: v_dual_mov_b32 v58, 0
+	v_dual_mov_b32     v69, 0 :: v_dual_mov_b32 v68, 0
+	v_dual_mov_b32     v59, 0 :: v_dual_mov_b32 v66, 0
+
+	Q4_V27_WORD        \qa0, v40, v41, v42, v43, v44, v45, v46, v47
+	V12_LOAD_X_PAIR    v62, 40, 43, 44, 47, 64, 80
+
+	Q4_V27_WORD        \qa1, v48, v49, v50, v51, v52, v53, v54, v55
+	s_waitcnt          lgkmcnt(0)
+	V12_LOAD_X_PAIR    v62, 48, 51, 52, 55, 96, 112
+
+	Q4_V27_WORD        \qa2, v40, v41, v42, v43, v44, v45, v46, v47
+
+	v_xor_b32_e32      v3, 0x90, v3
+	V12_LOAD_X_PAIR    v62, 40, 43, 44, 47, 0, 16
+	s_waitcnt          lgkmcnt(2)
+
+	Q4_V27_WORD        \qa3, v48, v49, v50, v51, v52, v53, v54, v55
+	v_dual_add_f32     v57, v57, v69 :: v_dual_add_f32 v58, v58, v68
+	v_cvt_f32_f16_e32  v62, \sc\().l
+	v_dual_add_f32     v57, v57, v58 :: v_dual_add_f32 v66, v66, v59
+	v_fma_f32          v57, s16, v66, v57
+	v_fma_f32          v56, v62, v57, v56
+
+	V12_LOAD_X_PAIR    v62, 48, 51, 52, 55, 32, 48
+	s_waitcnt          lgkmcnt(0)
+
+	// Block 1 (2*l + 1)
+	v_dual_mov_b32     v57, 0 :: v_dual_mov_b32 v58, 0
+	v_dual_mov_b32     v69, 0 :: v_dual_mov_b32 v68, 0
+	v_dual_mov_b32     v59, 0 :: v_dual_mov_b32 v66, 0
+
+	Q4_V27_WORD        \qb0, v40, v41, v42, v43, v44, v45, v46, v47
+	V12_LOAD_X_PAIR    v62, 40, 43, 44, 47, 64, 80
+
+	Q4_V27_WORD        \qb1, v48, v49, v50, v51, v52, v53, v54, v55
+	s_waitcnt          lgkmcnt(0)
+	V12_LOAD_X_PAIR    v62, 48, 51, 52, 55, 96, 112
+
+	Q4_V27_WORD        \qb2, v40, v41, v42, v43, v44, v45, v46, v47
+
+.if \is_last == 0
+	v_xor_b32_e32      v3, 0x90, v3
+	v_add_nc_u32_e32   v3, 8192, v3
+	V12_LOAD_X_PAIR    v62, 40, 43, 44, 47, 0, 16
+	s_waitcnt          lgkmcnt(2)
+.else
+	s_waitcnt          lgkmcnt(0)
+.endif
+
+	Q4_V27_WORD        \qb3, v48, v49, v50, v51, v52, v53, v54, v55
+	v_dual_add_f32     v57, v57, v69 :: v_dual_add_f32 v58, v58, v68
+	v_cvt_f32_f16_e32  v62, \sc\().h
+	v_dual_add_f32     v57, v57, v58 :: v_dual_add_f32 v66, v66, v59
+	v_fma_f32          v57, s16, v66, v57
+	v_fma_f32          v56, v62, v57, v56
+
+.if \is_last == 0
+	V12_LOAD_X_PAIR    v62, 48, 51, 52, 55, 32, 48
+.endif
+.endm
+
+.macro DEFINE_V27 kname, issue_after_x, wgp_mode, cpol
+	.text
+	.protected \kname
+	.globl     \kname
+	.p2align   8
+	.type      \kname,@function
+\kname:
+	s_load_b128        s[4:7],   s[0:1], 0x0
+	s_load_b128        s[8:11],  s[0:1], 0x10
+	s_load_b64         s[12:13], s[0:1], 0x20
+
+	v_lshrrev_b32_e32  v1, 5, v0
+	v_lshl_add_u32     v1, s2, 2, v1
+	v_readfirstlane_b32 s3, v1
+	v_lshlrev_b32_e32  v1, 4, v0
+
+	v_add_nc_u32_e32   v68, 4096,  v1
+	v_add_nc_u32_e32   v69, 8192,  v1
+	v_add_nc_u32_e32   v70, 12288, v1
+	v_add_nc_u32_e32   v71, 16384, v1
+
+	s_waitcnt          lgkmcnt(0)
+
+	// Single 16-deep L2 burst: ALL 32 KiB of x in v[4:67]!
+	global_load_b128   v[4:7],   v1,  s[8:9]
+	global_load_b128   v[8:11],  v1,  s[8:9] offset:2048
+	global_load_b128   v[12:15], v68, s[8:9]
+	global_load_b128   v[16:19], v68, s[8:9] offset:2048
+
+	global_load_b128   v[20:23], v69, s[8:9]
+	global_load_b128   v[24:27], v69, s[8:9] offset:2048
+	global_load_b128   v[28:31], v70, s[8:9]
+	global_load_b128   v[32:35], v70, s[8:9] offset:2048
+
+	v_add_nc_u32_e32   v68, 16384, v68
+	v_add_nc_u32_e32   v69, 16384, v69
+	v_add_nc_u32_e32   v70, 16384, v70
+
+	global_load_b128   v[36:39], v71, s[8:9]
+	global_load_b128   v[40:43], v71, s[8:9] offset:2048
+	global_load_b128   v[44:47], v68, s[8:9]
+	global_load_b128   v[48:51], v68, s[8:9] offset:2048
+
+	global_load_b128   v[52:55], v69, s[8:9]
+	global_load_b128   v[56:59], v69, s[8:9] offset:2048
+	global_load_b128   v[60:63], v70, s[8:9]
+	global_load_b128   v[64:67], v70, s[8:9] offset:2048
+
+	v_lshrrev_b32_e32  v2,  7, v1
+	v_lshrrev_b32_e32  v71, 10, v1
+	v_xor_b32_e32      v2,  v2, v71
+	v_and_b32_e32      v2,  7, v2
+	v_lshlrev_b32_e32  v2,  4, v2
+	v_xor_b32_e32      v2,  v1, v2
+	v_xor_b32_e32      v68, 0x20, v2
+	v_xor_b32_e32      v69, 0x40, v2
+	v_xor_b32_e32      v70, 0x60, v2
+
+	s_lshr_b32         s14, s12, 1
+	s_lshr_b32         s15, s12, 4
+	s_add_u32          s14, s14, s15
+	s_mul_i32          s17, s3, s14
+	s_mul_hi_u32       s18, s3, s14
+	s_add_u32          s4, s4, s17
+	s_addc_u32         s5, s5, s18
+
+	v_and_b32_e32      v0, 31, v0
+	v_lshlrev_b32_e32  v1, 4, v0
+	v_add_nc_u32_e32   v71, 4096, v1
+	v_lshlrev_b32_e32  v3, 8, v0
+
+	s_waitcnt          vmcnt(15)
+	ds_store_b128      v2,  v[4:7]
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v68, v[8:11]  offset:2048
+	s_waitcnt          vmcnt(13)
+	ds_store_b128      v69, v[12:15] offset:4096
+	s_waitcnt          vmcnt(12)
+	ds_store_b128      v70, v[16:19] offset:6144
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v2,  v[20:23] offset:8192
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v68, v[24:27] offset:10240
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v69, v[28:31] offset:12288
+	s_waitcnt          vmcnt(8)
+	ds_store_b128      v70, v[32:35] offset:14336
+	s_waitcnt          vmcnt(7)
+	ds_store_b128      v2,  v[36:39] offset:16384
+
+.if \issue_after_x == 9
+	// Strictly monotonic 0 -> 4096 into v[4:39] (v[36:39] written LAST -> 0 WAR hazard!)
+	global_load_b128   v[4:7],   v1,  s[4:5]             \cpol
+	global_load_b128   v[8:11],  v1,  s[4:5] offset:512  \cpol
+	global_load_b128   v[12:15], v1,  s[4:5] offset:1024 \cpol
+	global_load_b128   v[16:19], v1,  s[4:5] offset:1536 \cpol
+	global_load_b128   v[20:23], v1,  s[4:5] offset:2048 \cpol
+	global_load_b128   v[24:27], v1,  s[4:5] offset:2560 \cpol
+	global_load_b128   v[28:31], v1,  s[4:5] offset:3072 \cpol
+	global_load_b128   v[32:35], v1,  s[4:5] offset:3584 \cpol
+	global_load_b128   v[36:39], v71, s[4:5]             \cpol
+
+	s_waitcnt          vmcnt(15)
+	ds_store_b128      v68, v[40:43] offset:18432
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v69, v[44:47] offset:20480
+	s_waitcnt          vmcnt(13)
+	ds_store_b128      v70, v[48:51] offset:22528
+	s_waitcnt          vmcnt(12)
+	ds_store_b128      v2,  v[52:55] offset:24576
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v68, v[56:59] offset:26624
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v69, v[60:63] offset:28672
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v70, v[64:67] offset:30720
+.elseif \issue_after_x == 12
+	s_waitcnt          vmcnt(6)
+	ds_store_b128      v68, v[40:43] offset:18432
+	s_waitcnt          vmcnt(5)
+	ds_store_b128      v69, v[44:47] offset:20480
+	s_waitcnt          vmcnt(4)
+	ds_store_b128      v70, v[48:51] offset:22528
+
+	global_load_b128   v[4:7],   v1,  s[4:5]             \cpol
+	global_load_b128   v[8:11],  v1,  s[4:5] offset:512  \cpol
+	global_load_b128   v[12:15], v1,  s[4:5] offset:1024 \cpol
+	global_load_b128   v[16:19], v1,  s[4:5] offset:1536 \cpol
+	global_load_b128   v[20:23], v1,  s[4:5] offset:2048 \cpol
+	global_load_b128   v[24:27], v1,  s[4:5] offset:2560 \cpol
+	global_load_b128   v[28:31], v1,  s[4:5] offset:3072 \cpol
+	global_load_b128   v[32:35], v1,  s[4:5] offset:3584 \cpol
+	global_load_b128   v[36:39], v71, s[4:5]             \cpol
+
+	s_waitcnt          vmcnt(12)
+	ds_store_b128      v2,  v[52:55] offset:24576
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v68, v[56:59] offset:26624
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v69, v[60:63] offset:28672
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v70, v[64:67] offset:30720
+.else
+	s_waitcnt          vmcnt(6)
+	ds_store_b128      v68, v[40:43] offset:18432
+	s_waitcnt          vmcnt(5)
+	ds_store_b128      v69, v[44:47] offset:20480
+	s_waitcnt          vmcnt(4)
+	ds_store_b128      v70, v[48:51] offset:22528
+	s_waitcnt          vmcnt(3)
+	ds_store_b128      v2,  v[52:55] offset:24576
+	s_waitcnt          vmcnt(2)
+	ds_store_b128      v68, v[56:59] offset:26624
+	s_waitcnt          vmcnt(1)
+	ds_store_b128      v69, v[60:63] offset:28672
+	s_waitcnt          vmcnt(0)
+	ds_store_b128      v70, v[64:67] offset:30720
+
+	global_load_b128   v[4:7],   v1,  s[4:5]             \cpol
+	global_load_b128   v[8:11],  v1,  s[4:5] offset:512  \cpol
+	global_load_b128   v[12:15], v1,  s[4:5] offset:1024 \cpol
+	global_load_b128   v[16:19], v1,  s[4:5] offset:1536 \cpol
+	global_load_b128   v[20:23], v1,  s[4:5] offset:2048 \cpol
+	global_load_b128   v[24:27], v1,  s[4:5] offset:2560 \cpol
+	global_load_b128   v[28:31], v1,  s[4:5] offset:3072 \cpol
+	global_load_b128   v[32:35], v1,  s[4:5] offset:3584 \cpol
+	global_load_b128   v[36:39], v71, s[4:5]             \cpol
+.endif
+
+	v_lshrrev_b32_e32  v59, 7, v3
+	v_lshrrev_b32_e32  v60, 10, v3
+	v_xor_b32_e32      v59, v59, v60
+	v_and_b32_e32      v59, 7, v59
+	v_lshlrev_b32_e32  v59, 4, v59
+	v_or_b32_e32       v3, v3, v59
+
+	v_mov_b32_e32      v56, 0
+	s_mov_b32          s16, 0xc1000000
+	s_mov_b32          s19, 0x0f0f0f0f
+
+	s_waitcnt          lgkmcnt(0)
+	s_barrier
+
+	V12_LOAD_X_PAIR    v62, 40, 43, 44, 47, 0, 16
+	V12_LOAD_X_PAIR    v62, 48, 51, 52, 55, 32, 48
+
+	// Monotonic layout: v[4:7]=scales, v[8:39]=slots 0..3 qa/qb!
+	V27_SLOT 6, 0, v8,  v9,  v10, v11, v12, v13, v14, v15, v4
+	V27_SLOT 4, 0, v16, v17, v18, v19, v20, v21, v22, v23, v5
+	V27_SLOT 2, 0, v24, v25, v26, v27, v28, v29, v30, v31, v6
+	V27_SLOT 0, 1, v32, v33, v34, v35, v36, v37, v38, v39, v7
+
+	DPP_WAVE32_REDUCE  v56, v62, s17, s18
+
+	v_cmpx_eq_u32_e32  0, v0
+	s_cbranch_execz    .L\kname\()_done
+	s_lshl_b32         s18, s3, 2
+	v_mov_b32_e32      v62, s18
+	global_store_b32   v62, v56, s[10:11]
+.L\kname\()_done:
+	s_endpgm
+.L\kname\()_end:
+	.size \kname, .L\kname\()_end - \kname
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel \kname
+		.amdhsa_group_segment_fixed_size 32768
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 40
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 72
+		.amdhsa_next_free_sgpr 24
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode \wgp_mode
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+.endm
+
+DEFINE_V27 gemv_q4_split_v27a, 9,  0, "glc dlc slc"
+DEFINE_V27 gemv_q4_split_v27b, 12, 0, "glc dlc slc"
+DEFINE_V27 gemv_q4_split_v27c, 16, 0, "glc dlc slc"
+
+// ============================================================================
+// Kernel 69: bw_read_cu_4w
+//   Fine-grained contiguous per-WG raw LPDDR5X read ceiling probe matching
+//   our winning GEMV dispatch geometry: 4 waves/WG (128 thr), WGP_MODE=0 (CU),
+//   glc dlc slc, 32-bit VGPR offset (no 64-bit carry), 8-deep rolling vmcnt(7).
+// ============================================================================
+	.text
+	.protected bw_read_cu_4w
+	.globl     bw_read_cu_4w
+	.p2align   8
+	.type      bw_read_cu_4w,@function
+bw_read_cu_4w:
+	s_load_b128        s[4:7], s[0:1], 0x0
+	s_load_b64         s[8:9], s[0:1], 0x10
+
+	v_lshl_add_u32     v1, s2, 7, v0
+	v_dual_mov_b32     v4, 0 :: v_dual_mov_b32 v5, 0
+	v_dual_mov_b32     v6, 0 :: v_dual_mov_b32 v7, 0
+
+	s_waitcnt          lgkmcnt(0)
+
+	// wg_base = src + s2 * (iters * 4 * 2048); s10 = iters * 4 (multiple of 8)
+	s_lshl_b32         s10, s8, 2
+	s_mul_i32          s11, s10, s9
+	s_mul_i32          s12, s2, s11
+	s_mul_hi_u32       s13, s2, s11
+	s_add_u32          s4, s4, s12
+	s_addc_u32         s5, s5, s13
+
+	v_lshlrev_b32_e32  v2, 4, v0
+
+	// Prologue: 8 contiguous b128 glc dlc slc loads in flight (16 KiB / WG)
+	global_load_b128   v[8:11],  v2, s[4:5]             glc dlc slc
+	global_load_b128   v[12:15], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+	global_load_b128   v[16:19], v2, s[4:5]             glc dlc slc
+	global_load_b128   v[20:23], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+	global_load_b128   v[24:27], v2, s[4:5]             glc dlc slc
+	global_load_b128   v[28:31], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+	global_load_b128   v[32:35], v2, s[4:5]             glc dlc slc
+	global_load_b128   v[36:39], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+
+	s_sub_u32          s10, s10, 8
+	s_cmp_eq_u32       s10, 0
+	s_cbranch_scc1     .Lbw4w_drain
+
+.Lbw4w_loop:
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v8
+	v_add_f32_e32      v5, v5, v9
+	v_add_f32_e32      v6, v6, v10
+	v_add_f32_e32      v7, v7, v11
+	global_load_b128   v[8:11],  v2, s[4:5]             glc dlc slc
+
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v12
+	v_add_f32_e32      v5, v5, v13
+	v_add_f32_e32      v6, v6, v14
+	v_add_f32_e32      v7, v7, v15
+	global_load_b128   v[12:15], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v16
+	v_add_f32_e32      v5, v5, v17
+	v_add_f32_e32      v6, v6, v18
+	v_add_f32_e32      v7, v7, v19
+	global_load_b128   v[16:19], v2, s[4:5]             glc dlc slc
+
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v20
+	v_add_f32_e32      v5, v5, v21
+	v_add_f32_e32      v6, v6, v22
+	v_add_f32_e32      v7, v7, v23
+	global_load_b128   v[20:23], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v24
+	v_add_f32_e32      v5, v5, v25
+	v_add_f32_e32      v6, v6, v26
+	v_add_f32_e32      v7, v7, v27
+	global_load_b128   v[24:27], v2, s[4:5]             glc dlc slc
+
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v28
+	v_add_f32_e32      v5, v5, v29
+	v_add_f32_e32      v6, v6, v30
+	v_add_f32_e32      v7, v7, v31
+	global_load_b128   v[28:31], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v32
+	v_add_f32_e32      v5, v5, v33
+	v_add_f32_e32      v6, v6, v34
+	v_add_f32_e32      v7, v7, v35
+	global_load_b128   v[32:35], v2, s[4:5]             glc dlc slc
+
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v36
+	v_add_f32_e32      v5, v5, v37
+	v_add_f32_e32      v6, v6, v38
+	v_add_f32_e32      v7, v7, v39
+	global_load_b128   v[36:39], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+
+	s_sub_u32          s10, s10, 8
+	s_cmp_gt_u32       s10, 0
+	s_cbranch_scc1     .Lbw4w_loop
+
+.Lbw4w_drain:
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v8
+	v_add_f32_e32      v5, v5, v9
+	v_add_f32_e32      v6, v6, v10
+	v_add_f32_e32      v7, v7, v11
+	s_waitcnt          vmcnt(6)
+	v_add_f32_e32      v4, v4, v12
+	v_add_f32_e32      v5, v5, v13
+	v_add_f32_e32      v6, v6, v14
+	v_add_f32_e32      v7, v7, v15
+	s_waitcnt          vmcnt(5)
+	v_add_f32_e32      v4, v4, v16
+	v_add_f32_e32      v5, v5, v17
+	v_add_f32_e32      v6, v6, v18
+	v_add_f32_e32      v7, v7, v19
+	s_waitcnt          vmcnt(4)
+	v_add_f32_e32      v4, v4, v20
+	v_add_f32_e32      v5, v5, v21
+	v_add_f32_e32      v6, v6, v22
+	v_add_f32_e32      v7, v7, v23
+	s_waitcnt          vmcnt(3)
+	v_add_f32_e32      v4, v4, v24
+	v_add_f32_e32      v5, v5, v25
+	v_add_f32_e32      v6, v6, v26
+	v_add_f32_e32      v7, v7, v27
+	s_waitcnt          vmcnt(2)
+	v_add_f32_e32      v4, v4, v28
+	v_add_f32_e32      v5, v5, v29
+	v_add_f32_e32      v6, v6, v30
+	v_add_f32_e32      v7, v7, v31
+	s_waitcnt          vmcnt(1)
+	v_add_f32_e32      v4, v4, v32
+	v_add_f32_e32      v5, v5, v33
+	v_add_f32_e32      v6, v6, v34
+	v_add_f32_e32      v7, v7, v35
+	s_waitcnt          vmcnt(0)
+	v_add_f32_e32      v4, v4, v36
+	v_add_f32_e32      v5, v5, v37
+	v_add_f32_e32      v6, v6, v38
+	v_add_f32_e32      v7, v7, v39
+
+	v_add_f32_e32      v4, v4, v5
+	v_add_f32_e32      v6, v6, v7
+	v_add_f32_e32      v4, v4, v6
+	v_lshlrev_b32_e32  v1, 2, v1
+	global_store_b32   v1, v4, s[6:7]
+	s_endpgm
+.Lbw4w_end:
+	.size bw_read_cu_4w, .Lbw4w_end - bw_read_cu_4w
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel bw_read_cu_4w
+		.amdhsa_group_segment_fixed_size 0
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 24
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 40
+		.amdhsa_next_free_sgpr 16
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode 0
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+
+// ============================================================================
+// Kernels 70-74 (v28a..v28e): V28_SLOT zero-lgkm-stall + per-block early
+//   vmcnt(7/6, 5/4, 3/2, 1/0) + fused s_waitcnt + optional s_setprio + store slc
+// ============================================================================
+.macro V28_SLOT vmc_a, vmc_b, is_last, qa0, qa1, qa2, qa3, qb0, qb1, qb2, qb3, sc
+	// Entry: v40..v47 (b0 w0) and v48..v55 (b0 w1) issued; wait ONLY for b0 w0 + qa/scales!
+	s_waitcnt          vmcnt(\vmc_a) lgkmcnt(2)
+
+	v_dual_mov_b32     v57, 0 :: v_dual_mov_b32 v58, 0
+	v_dual_mov_b32     v69, 0 :: v_dual_mov_b32 v68, 0
+	v_dual_mov_b32     v59, 0 :: v_dual_mov_b32 v66, 0
+
+	Q4_V27_WORD        \qa0, v40, v41, v42, v43, v44, v45, v46, v47
+	s_waitcnt          lgkmcnt(0)
+	V12_LOAD_X_PAIR    v67, 40, 43, 44, 47, 64, 80
+
+	Q4_V27_WORD        \qa1, v48, v49, v50, v51, v52, v53, v54, v55
+	s_waitcnt          lgkmcnt(0)
+	V12_LOAD_X_PAIR    v67, 48, 51, 52, 55, 96, 112
+
+	Q4_V27_WORD        \qa2, v40, v41, v42, v43, v44, v45, v46, v47
+
+	v_xor_b32_e32      v3, 0x90, v3
+	V12_LOAD_X_PAIR    v67, 40, 43, 44, 47, 0, 16
+	s_waitcnt          lgkmcnt(2)
+
+	Q4_V27_WORD        \qa3, v48, v49, v50, v51, v52, v53, v54, v55
+	// v48..v55 FREE! Issue b1 w1 IMMEDIATELY to hide 100% of LDS latency behind Block-0 epilogue!
+	V12_LOAD_X_PAIR    v67, 48, 51, 52, 55, 32, 48
+
+	v_dual_add_f32     v57, v57, v69 :: v_dual_add_f32 v58, v58, v68
+	v_cvt_f32_f16_e32  v62, \sc\().l
+	v_dual_add_f32     v57, v57, v58 :: v_dual_add_f32 v66, v66, v59
+	v_fma_f32          v57, s16, v66, v57
+	v_fma_f32          v56, v62, v57, v56
+
+	// Block 1 (2*l + 1): wait ONLY for b1 w0 + qb (b1 w1 stays in flight during qb0!)
+	s_waitcnt          vmcnt(\vmc_b) lgkmcnt(2)
+
+	v_dual_mov_b32     v57, 0 :: v_dual_mov_b32 v58, 0
+	v_dual_mov_b32     v69, 0 :: v_dual_mov_b32 v68, 0
+	v_dual_mov_b32     v59, 0 :: v_dual_mov_b32 v66, 0
+
+	Q4_V27_WORD        \qb0, v40, v41, v42, v43, v44, v45, v46, v47
+	s_waitcnt          lgkmcnt(0)
+	V12_LOAD_X_PAIR    v67, 40, 43, 44, 47, 64, 80
+
+	Q4_V27_WORD        \qb1, v48, v49, v50, v51, v52, v53, v54, v55
+	s_waitcnt          lgkmcnt(0)
+	V12_LOAD_X_PAIR    v67, 48, 51, 52, 55, 96, 112
+
+	Q4_V27_WORD        \qb2, v40, v41, v42, v43, v44, v45, v46, v47
+
+.if \is_last == 0
+	v_xor_b32_e32      v3, 0x90, v3
+	v_add_nc_u32_e32   v3, 8192, v3
+	V12_LOAD_X_PAIR    v67, 40, 43, 44, 47, 0, 16
+	s_waitcnt          lgkmcnt(2)
+.else
+	s_waitcnt          lgkmcnt(0)
+.endif
+
+	Q4_V27_WORD        \qb3, v48, v49, v50, v51, v52, v53, v54, v55
+.if \is_last == 0
+	V12_LOAD_X_PAIR    v67, 48, 51, 52, 55, 32, 48
+.endif
+	v_dual_add_f32     v57, v57, v69 :: v_dual_add_f32 v58, v58, v68
+	v_cvt_f32_f16_e32  v62, \sc\().h
+	v_dual_add_f32     v57, v57, v58 :: v_dual_add_f32 v66, v66, v59
+	v_fma_f32          v57, s16, v66, v57
+	v_fma_f32          v56, v62, v57, v56
+.endm
+
+.macro DEFINE_V28 kname, issue_after_x, wgp_mode, use_prio, st_slc
+	.text
+	.protected \kname
+	.globl     \kname
+	.p2align   8
+	.type      \kname,@function
+\kname:
+.if \use_prio == 1
+	s_setprio          1
+.endif
+	s_load_b128        s[4:7],   s[0:1], 0x0
+	s_load_b128        s[8:11],  s[0:1], 0x10
+	s_load_b64         s[12:13], s[0:1], 0x20
+
+	v_lshrrev_b32_e32  v1, 5, v0
+	v_lshl_add_u32     v1, s2, 2, v1
+	v_readfirstlane_b32 s3, v1
+	v_lshlrev_b32_e32  v1, 4, v0
+
+	v_add_nc_u32_e32   v68, 4096,  v1
+	v_add_nc_u32_e32   v69, 8192,  v1
+	v_add_nc_u32_e32   v70, 12288, v1
+	v_add_nc_u32_e32   v71, 16384, v1
+
+	s_waitcnt          lgkmcnt(0)
+
+	global_load_b128   v[4:7],   v1,  s[8:9]
+	global_load_b128   v[8:11],  v1,  s[8:9] offset:2048
+	global_load_b128   v[12:15], v68, s[8:9]
+	global_load_b128   v[16:19], v68, s[8:9] offset:2048
+
+	global_load_b128   v[20:23], v69, s[8:9]
+	global_load_b128   v[24:27], v69, s[8:9] offset:2048
+	global_load_b128   v[28:31], v70, s[8:9]
+	global_load_b128   v[32:35], v70, s[8:9] offset:2048
+
+	v_add_nc_u32_e32   v68, 16384, v68
+	v_add_nc_u32_e32   v69, 16384, v69
+	v_add_nc_u32_e32   v70, 16384, v70
+
+	global_load_b128   v[36:39], v71, s[8:9]
+	global_load_b128   v[40:43], v71, s[8:9] offset:2048
+	global_load_b128   v[44:47], v68, s[8:9]
+	global_load_b128   v[48:51], v68, s[8:9] offset:2048
+
+	global_load_b128   v[52:55], v69, s[8:9]
+	global_load_b128   v[56:59], v69, s[8:9] offset:2048
+	global_load_b128   v[60:63], v70, s[8:9]
+	global_load_b128   v[64:67], v70, s[8:9] offset:2048
+
+	v_lshrrev_b32_e32  v2,  7, v1
+	v_lshrrev_b32_e32  v71, 10, v1
+	v_xor_b32_e32      v2,  v2, v71
+	v_and_b32_e32      v2,  7, v2
+	v_lshlrev_b32_e32  v2,  4, v2
+	v_xor_b32_e32      v2,  v1, v2
+	v_xor_b32_e32      v68, 0x20, v2
+	v_xor_b32_e32      v69, 0x40, v2
+	v_xor_b32_e32      v70, 0x60, v2
+
+	s_lshr_b32         s14, s12, 1
+	s_lshr_b32         s15, s12, 4
+	s_add_u32          s14, s14, s15
+	s_mul_i32          s17, s3, s14
+	s_mul_hi_u32       s18, s3, s14
+	s_add_u32          s4, s4, s17
+	s_addc_u32         s5, s5, s18
+
+	v_and_b32_e32      v0, 31, v0
+	v_lshlrev_b32_e32  v1, 4, v0
+	v_add_nc_u32_e32   v71, 4096, v1
+	v_lshlrev_b32_e32  v3, 8, v0
+
+	s_waitcnt          vmcnt(15)
+	ds_store_b128      v2,  v[4:7]
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v68, v[8:11]  offset:2048
+	s_waitcnt          vmcnt(13)
+	ds_store_b128      v69, v[12:15] offset:4096
+	s_waitcnt          vmcnt(12)
+	ds_store_b128      v70, v[16:19] offset:6144
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v2,  v[20:23] offset:8192
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v68, v[24:27] offset:10240
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v69, v[28:31] offset:12288
+	s_waitcnt          vmcnt(8)
+	ds_store_b128      v70, v[32:35] offset:14336
+	s_waitcnt          vmcnt(7)
+	ds_store_b128      v2,  v[36:39] offset:16384
+
+.if \issue_after_x == 9
+	global_load_b128   v[4:7],   v1,  s[4:5]             glc dlc slc
+	global_load_b128   v[8:11],  v1,  s[4:5] offset:512  glc dlc slc
+	global_load_b128   v[12:15], v1,  s[4:5] offset:1024 glc dlc slc
+	global_load_b128   v[16:19], v1,  s[4:5] offset:1536 glc dlc slc
+	global_load_b128   v[20:23], v1,  s[4:5] offset:2048 glc dlc slc
+	global_load_b128   v[24:27], v1,  s[4:5] offset:2560 glc dlc slc
+	global_load_b128   v[28:31], v1,  s[4:5] offset:3072 glc dlc slc
+	global_load_b128   v[32:35], v1,  s[4:5] offset:3584 glc dlc slc
+	global_load_b128   v[36:39], v71, s[4:5]             glc dlc slc
+
+	s_waitcnt          vmcnt(15)
+	ds_store_b128      v68, v[40:43] offset:18432
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v69, v[44:47] offset:20480
+	s_waitcnt          vmcnt(13)
+	ds_store_b128      v70, v[48:51] offset:22528
+	s_waitcnt          vmcnt(12)
+	ds_store_b128      v2,  v[52:55] offset:24576
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v68, v[56:59] offset:26624
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v69, v[60:63] offset:28672
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v70, v[64:67] offset:30720
+.else
+	s_waitcnt          vmcnt(6)
+	ds_store_b128      v68, v[40:43] offset:18432
+	s_waitcnt          vmcnt(5)
+	ds_store_b128      v69, v[44:47] offset:20480
+	s_waitcnt          vmcnt(4)
+	ds_store_b128      v70, v[48:51] offset:22528
+	s_waitcnt          vmcnt(3)
+	ds_store_b128      v2,  v[52:55] offset:24576
+	s_waitcnt          vmcnt(2)
+	ds_store_b128      v68, v[56:59] offset:26624
+	s_waitcnt          vmcnt(1)
+	ds_store_b128      v69, v[60:63] offset:28672
+	s_waitcnt          vmcnt(0)
+	ds_store_b128      v70, v[64:67] offset:30720
+
+	global_load_b128   v[4:7],   v1,  s[4:5]             glc dlc slc
+	global_load_b128   v[8:11],  v1,  s[4:5] offset:512  glc dlc slc
+	global_load_b128   v[12:15], v1,  s[4:5] offset:1024 glc dlc slc
+	global_load_b128   v[16:19], v1,  s[4:5] offset:1536 glc dlc slc
+	global_load_b128   v[20:23], v1,  s[4:5] offset:2048 glc dlc slc
+	global_load_b128   v[24:27], v1,  s[4:5] offset:2560 glc dlc slc
+	global_load_b128   v[28:31], v1,  s[4:5] offset:3072 glc dlc slc
+	global_load_b128   v[32:35], v1,  s[4:5] offset:3584 glc dlc slc
+	global_load_b128   v[36:39], v71, s[4:5]             glc dlc slc
+.endif
+
+	v_lshrrev_b32_e32  v59, 7, v3
+	v_lshrrev_b32_e32  v60, 10, v3
+	v_xor_b32_e32      v59, v59, v60
+	v_and_b32_e32      v59, 7, v59
+	v_lshlrev_b32_e32  v59, 4, v59
+	v_or_b32_e32       v3, v3, v59
+
+	v_mov_b32_e32      v56, 0
+	s_mov_b32          s16, 0xc1000000
+	s_mov_b32          s19, 0x0f0f0f0f
+
+	s_waitcnt          lgkmcnt(0)
+	s_barrier
+.if \use_prio == 1
+	s_setprio          0
+.endif
+
+	V12_LOAD_X_PAIR    v67, 40, 43, 44, 47, 0, 16
+	V12_LOAD_X_PAIR    v67, 48, 51, 52, 55, 32, 48
+
+	V28_SLOT 7, 6, 0, v8,  v9,  v10, v11, v12, v13, v14, v15, v4
+	V28_SLOT 5, 4, 0, v16, v17, v18, v19, v20, v21, v22, v23, v5
+	V28_SLOT 3, 2, 0, v24, v25, v26, v27, v28, v29, v30, v31, v6
+	V28_SLOT 1, 0, 1, v32, v33, v34, v35, v36, v37, v38, v39, v7
+
+	DPP_WAVE32_REDUCE  v56, v62, s17, s18
+
+	v_cmpx_eq_u32_e32  0, v0
+	s_cbranch_execz    .L\kname\()_done
+	s_lshl_b32         s18, s3, 2
+	v_mov_b32_e32      v62, s18
+.if \st_slc == 1
+	global_store_b32   v62, v56, s[10:11] glc dlc slc
+.else
+	global_store_b32   v62, v56, s[10:11]
+.endif
+.L\kname\()_done:
+	s_endpgm
+.L\kname\()_end:
+	.size \kname, .L\kname\()_end - \kname
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel \kname
+		.amdhsa_group_segment_fixed_size 32768
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 40
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 72
+		.amdhsa_next_free_sgpr 24
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode \wgp_mode
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+.endm
+
+DEFINE_V28 gemv_q4_split_v28a, 9,  0, 0, 0
+DEFINE_V28 gemv_q4_split_v28b, 16, 0, 0, 0
+DEFINE_V28 gemv_q4_split_v28c, 9,  0, 0, 1
+DEFINE_V28 gemv_q4_split_v28d, 9,  0, 1, 1
+DEFINE_V28 gemv_q4_split_v28e, 9,  1, 0, 1
+DEFINE_V28 gemv_q4_split_v29a, 9,  0, 1, 0
+
+// Kernel 90-92 (v31a..c): 4w/WG WGP_MODE=1 occupancy sweep (4, 6, 8 waves/CU)
+//   Reuses V28_SLOT + 16-burst x + early 9 monotonic weights, varying LDS cap:
+//   - v31a: 40960 B LDS -> 3 WGs/WGP = 12 waves/WGP = 6 waves/CU
+//   - v31b: 65536 B LDS -> 2 WGs/WGP =  8 waves/WGP = 4 waves/CU
+//   - v31c: 32768 B LDS -> 4 WGs/WGP = 16 waves/WGP = 8 waves/CU
+.macro DEFINE_V31_4W_WGP kname, lds_bytes
+	.text
+	.protected \kname
+	.globl     \kname
+	.p2align   8
+	.type      \kname,@function
+\kname:
+	s_load_b128        s[4:7],   s[0:1], 0x0
+	s_load_b128        s[8:11],  s[0:1], 0x10
+	s_load_b64         s[12:13], s[0:1], 0x20
+
+	v_lshrrev_b32_e32  v1, 5, v0
+	v_lshl_add_u32     v1, s2, 2, v1
+	v_readfirstlane_b32 s3, v1
+	v_lshlrev_b32_e32  v1, 4, v0
+
+	v_add_nc_u32_e32   v68, 4096,  v1
+	v_add_nc_u32_e32   v69, 8192,  v1
+	v_add_nc_u32_e32   v70, 12288, v1
+	v_add_nc_u32_e32   v71, 16384, v1
+
+	s_waitcnt          lgkmcnt(0)
+
+	global_load_b128   v[4:7],   v1,  s[8:9]
+	global_load_b128   v[8:11],  v1,  s[8:9] offset:2048
+	global_load_b128   v[12:15], v68, s[8:9]
+	global_load_b128   v[16:19], v68, s[8:9] offset:2048
+	global_load_b128   v[20:23], v69, s[8:9]
+	global_load_b128   v[24:27], v69, s[8:9] offset:2048
+	global_load_b128   v[28:31], v70, s[8:9]
+	global_load_b128   v[32:35], v70, s[8:9] offset:2048
+
+	v_add_nc_u32_e32   v68, 16384, v68
+	v_add_nc_u32_e32   v69, 16384, v69
+	v_add_nc_u32_e32   v70, 16384, v70
+
+	global_load_b128   v[36:39], v71, s[8:9]
+	global_load_b128   v[40:43], v71, s[8:9] offset:2048
+	global_load_b128   v[44:47], v68, s[8:9]
+	global_load_b128   v[48:51], v68, s[8:9] offset:2048
+	global_load_b128   v[52:55], v69, s[8:9]
+	global_load_b128   v[56:59], v69, s[8:9] offset:2048
+	global_load_b128   v[60:63], v70, s[8:9]
+	global_load_b128   v[64:67], v70, s[8:9] offset:2048
+
+	v_lshrrev_b32_e32  v2,  7, v1
+	v_lshrrev_b32_e32  v71, 10, v1
+	v_xor_b32_e32      v2,  v2, v71
+	v_and_b32_e32      v2,  7, v2
+	v_lshlrev_b32_e32  v2,  4, v2
+	v_xor_b32_e32      v2,  v1, v2
+	v_xor_b32_e32      v68, 0x20, v2
+	v_xor_b32_e32      v69, 0x40, v2
+	v_xor_b32_e32      v70, 0x60, v2
+
+	s_lshr_b32         s14, s12, 1
+	s_lshr_b32         s15, s12, 4
+	s_add_u32          s14, s14, s15
+	s_mul_i32          s17, s3, s14
+	s_mul_hi_u32       s18, s3, s14
+	s_add_u32          s4, s4, s17
+	s_addc_u32         s5, s5, s18
+
+	v_and_b32_e32      v0, 31, v0
+	v_lshlrev_b32_e32  v1, 4, v0
+	v_add_nc_u32_e32   v71, 4096, v1
+	v_lshlrev_b32_e32  v3, 8, v0
+
+	s_waitcnt          vmcnt(15)
+	ds_store_b128      v2,  v[4:7]
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v68, v[8:11]  offset:2048
+	s_waitcnt          vmcnt(13)
+	ds_store_b128      v69, v[12:15] offset:4096
+	s_waitcnt          vmcnt(12)
+	ds_store_b128      v70, v[16:19] offset:6144
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v2,  v[20:23] offset:8192
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v68, v[24:27] offset:10240
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v69, v[28:31] offset:12288
+	s_waitcnt          vmcnt(8)
+	ds_store_b128      v70, v[32:35] offset:14336
+	s_waitcnt          vmcnt(7)
+	ds_store_b128      v2,  v[36:39] offset:16384
+
+	global_load_b128   v[4:7],   v1,  s[4:5]             glc dlc slc
+	global_load_b128   v[8:11],  v1,  s[4:5] offset:512  glc dlc slc
+	global_load_b128   v[12:15], v1,  s[4:5] offset:1024 glc dlc slc
+	global_load_b128   v[16:19], v1,  s[4:5] offset:1536 glc dlc slc
+	global_load_b128   v[20:23], v1,  s[4:5] offset:2048 glc dlc slc
+	global_load_b128   v[24:27], v1,  s[4:5] offset:2560 glc dlc slc
+	global_load_b128   v[28:31], v1,  s[4:5] offset:3072 glc dlc slc
+	global_load_b128   v[32:35], v1,  s[4:5] offset:3584 glc dlc slc
+	global_load_b128   v[36:39], v71, s[4:5]             glc dlc slc
+
+	s_waitcnt          vmcnt(15)
+	ds_store_b128      v68, v[40:43] offset:18432
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v69, v[44:47] offset:20480
+	s_waitcnt          vmcnt(13)
+	ds_store_b128      v70, v[48:51] offset:22528
+	s_waitcnt          vmcnt(12)
+	ds_store_b128      v2,  v[52:55] offset:24576
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v68, v[56:59] offset:26624
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v69, v[60:63] offset:28672
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v70, v[64:67] offset:30720
+
+	v_lshrrev_b32_e32  v59, 7, v3
+	v_lshrrev_b32_e32  v60, 10, v3
+	v_xor_b32_e32      v59, v59, v60
+	v_and_b32_e32      v59, 7, v59
+	v_lshlrev_b32_e32  v59, 4, v59
+	v_or_b32_e32       v3, v3, v59
+
+	v_mov_b32_e32      v56, 0
+	s_mov_b32          s16, 0xc1000000
+	s_mov_b32          s19, 0x0f0f0f0f
+
+	s_waitcnt          lgkmcnt(0)
+	s_barrier
+
+	V12_LOAD_X_PAIR    v67, 40, 43, 44, 47, 0, 16
+	V12_LOAD_X_PAIR    v67, 48, 51, 52, 55, 32, 48
+
+	V28_SLOT 7, 6, 0, v8,  v9,  v10, v11, v12, v13, v14, v15, v4
+	V28_SLOT 5, 4, 0, v16, v17, v18, v19, v20, v21, v22, v23, v5
+	V28_SLOT 3, 2, 0, v24, v25, v26, v27, v28, v29, v30, v31, v6
+	V28_SLOT 1, 0, 1, v32, v33, v34, v35, v36, v37, v38, v39, v7
+
+	DPP_WAVE32_REDUCE  v56, v62, s17, s18
+
+	v_cmpx_eq_u32_e32  0, v0
+	s_cbranch_execz    .L\kname\()_done
+	s_lshl_b32         s18, s3, 2
+	v_mov_b32_e32      v62, s18
+	global_store_b32   v62, v56, s[10:11]
+.L\kname\()_done:
+	s_endpgm
+.L\kname\()_end:
+	.size \kname, .L\kname\()_end - \kname
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel \kname
+		.amdhsa_group_segment_fixed_size \lds_bytes
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 40
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 72
+		.amdhsa_next_free_sgpr 24
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode 1
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+.endm
+
+DEFINE_V31_4W_WGP gemv_q4_split_v31a, 40960
+DEFINE_V31_4W_WGP gemv_q4_split_v31b, 65536
+DEFINE_V31_4W_WGP gemv_q4_split_v31c, 32768
+
+// Kernels 99-101 (v33a..c): Ablations on top of 243.5 GB/s record v31b_4w_wgp4
+//   - v33a: post-16 x drain before 9 weights (WGP_MODE=1, 64K LDS, glc dlc slc)
+//   - v33b: glc slc cache policy on v31b (WGP_MODE=1, 64K LDS)
+//   - v33c: CU mode (WGP_MODE=0, 64K LDS -> 1 WG/CU = 4 waves/CU)
+.macro DEFINE_V33_ABL kname, post16, wgp_mode, cpol
+	.text
+	.protected \kname
+	.globl     \kname
+	.p2align   8
+	.type      \kname,@function
+\kname:
+	s_load_b128        s[4:7],   s[0:1], 0x0
+	s_load_b128        s[8:11],  s[0:1], 0x10
+	s_load_b64         s[12:13], s[0:1], 0x20
+
+	v_lshrrev_b32_e32  v1, 5, v0
+	v_lshl_add_u32     v1, s2, 2, v1
+	v_readfirstlane_b32 s3, v1
+	v_lshlrev_b32_e32  v1, 4, v0
+
+	v_add_nc_u32_e32   v68, 4096,  v1
+	v_add_nc_u32_e32   v69, 8192,  v1
+	v_add_nc_u32_e32   v70, 12288, v1
+	v_add_nc_u32_e32   v71, 16384, v1
+
+	s_waitcnt          lgkmcnt(0)
+
+	global_load_b128   v[4:7],   v1,  s[8:9]
+	global_load_b128   v[8:11],  v1,  s[8:9] offset:2048
+	global_load_b128   v[12:15], v68, s[8:9]
+	global_load_b128   v[16:19], v68, s[8:9] offset:2048
+	global_load_b128   v[20:23], v69, s[8:9]
+	global_load_b128   v[24:27], v69, s[8:9] offset:2048
+	global_load_b128   v[28:31], v70, s[8:9]
+	global_load_b128   v[32:35], v70, s[8:9] offset:2048
+
+	v_add_nc_u32_e32   v68, 16384, v68
+	v_add_nc_u32_e32   v69, 16384, v69
+	v_add_nc_u32_e32   v70, 16384, v70
+
+	global_load_b128   v[36:39], v71, s[8:9]
+	global_load_b128   v[40:43], v71, s[8:9] offset:2048
+	global_load_b128   v[44:47], v68, s[8:9]
+	global_load_b128   v[48:51], v68, s[8:9] offset:2048
+	global_load_b128   v[52:55], v69, s[8:9]
+	global_load_b128   v[56:59], v69, s[8:9] offset:2048
+	global_load_b128   v[60:63], v70, s[8:9]
+	global_load_b128   v[64:67], v70, s[8:9] offset:2048
+
+	v_lshrrev_b32_e32  v2,  7, v1
+	v_lshrrev_b32_e32  v71, 10, v1
+	v_xor_b32_e32      v2,  v2, v71
+	v_and_b32_e32      v2,  7, v2
+	v_lshlrev_b32_e32  v2,  4, v2
+	v_xor_b32_e32      v2,  v1, v2
+	v_xor_b32_e32      v68, 0x20, v2
+	v_xor_b32_e32      v69, 0x40, v2
+	v_xor_b32_e32      v70, 0x60, v2
+
+	s_lshr_b32         s14, s12, 1
+	s_lshr_b32         s15, s12, 4
+	s_add_u32          s14, s14, s15
+	s_mul_i32          s17, s3, s14
+	s_mul_hi_u32       s18, s3, s14
+	s_add_u32          s4, s4, s17
+	s_addc_u32         s5, s5, s18
+
+	v_and_b32_e32      v0, 31, v0
+	v_lshlrev_b32_e32  v1, 4, v0
+	v_add_nc_u32_e32   v71, 4096, v1
+	v_lshlrev_b32_e32  v3, 8, v0
+
+	s_waitcnt          vmcnt(15)
+	ds_store_b128      v2,  v[4:7]
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v68, v[8:11]  offset:2048
+	s_waitcnt          vmcnt(13)
+	ds_store_b128      v69, v[12:15] offset:4096
+	s_waitcnt          vmcnt(12)
+	ds_store_b128      v70, v[16:19] offset:6144
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v2,  v[20:23] offset:8192
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v68, v[24:27] offset:10240
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v69, v[28:31] offset:12288
+	s_waitcnt          vmcnt(8)
+	ds_store_b128      v70, v[32:35] offset:14336
+	s_waitcnt          vmcnt(7)
+	ds_store_b128      v2,  v[36:39] offset:16384
+
+.if \post16 == 0
+	global_load_b128   v[4:7],   v1,  s[4:5]             \cpol
+	global_load_b128   v[8:11],  v1,  s[4:5] offset:512  \cpol
+	global_load_b128   v[12:15], v1,  s[4:5] offset:1024 \cpol
+	global_load_b128   v[16:19], v1,  s[4:5] offset:1536 \cpol
+	global_load_b128   v[20:23], v1,  s[4:5] offset:2048 \cpol
+	global_load_b128   v[24:27], v1,  s[4:5] offset:2560 \cpol
+	global_load_b128   v[28:31], v1,  s[4:5] offset:3072 \cpol
+	global_load_b128   v[32:35], v1,  s[4:5] offset:3584 \cpol
+	global_load_b128   v[36:39], v71, s[4:5]             \cpol
+
+	s_waitcnt          vmcnt(15)
+	ds_store_b128      v68, v[40:43] offset:18432
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v69, v[44:47] offset:20480
+	s_waitcnt          vmcnt(13)
+	ds_store_b128      v70, v[48:51] offset:22528
+	s_waitcnt          vmcnt(12)
+	ds_store_b128      v2,  v[52:55] offset:24576
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v68, v[56:59] offset:26624
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v69, v[60:63] offset:28672
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v70, v[64:67] offset:30720
+.else
+	s_waitcnt          vmcnt(6)
+	ds_store_b128      v68, v[40:43] offset:18432
+	s_waitcnt          vmcnt(5)
+	ds_store_b128      v69, v[44:47] offset:20480
+	s_waitcnt          vmcnt(4)
+	ds_store_b128      v70, v[48:51] offset:22528
+	s_waitcnt          vmcnt(3)
+	ds_store_b128      v2,  v[52:55] offset:24576
+	s_waitcnt          vmcnt(2)
+	ds_store_b128      v68, v[56:59] offset:26624
+	s_waitcnt          vmcnt(1)
+	ds_store_b128      v69, v[60:63] offset:28672
+	s_waitcnt          vmcnt(0)
+	ds_store_b128      v70, v[64:67] offset:30720
+
+	global_load_b128   v[4:7],   v1,  s[4:5]             \cpol
+	global_load_b128   v[8:11],  v1,  s[4:5] offset:512  \cpol
+	global_load_b128   v[12:15], v1,  s[4:5] offset:1024 \cpol
+	global_load_b128   v[16:19], v1,  s[4:5] offset:1536 \cpol
+	global_load_b128   v[20:23], v1,  s[4:5] offset:2048 \cpol
+	global_load_b128   v[24:27], v1,  s[4:5] offset:2560 \cpol
+	global_load_b128   v[28:31], v1,  s[4:5] offset:3072 \cpol
+	global_load_b128   v[32:35], v1,  s[4:5] offset:3584 \cpol
+	global_load_b128   v[36:39], v71, s[4:5]             \cpol
+.endif
+
+	v_lshrrev_b32_e32  v59, 7, v3
+	v_lshrrev_b32_e32  v60, 10, v3
+	v_xor_b32_e32      v59, v59, v60
+	v_and_b32_e32      v59, 7, v59
+	v_lshlrev_b32_e32  v59, 4, v59
+	v_or_b32_e32       v3, v3, v59
+
+	v_mov_b32_e32      v56, 0
+	s_mov_b32          s16, 0xc1000000
+	s_mov_b32          s19, 0x0f0f0f0f
+
+	s_waitcnt          lgkmcnt(0)
+	s_barrier
+
+	V12_LOAD_X_PAIR    v67, 40, 43, 44, 47, 0, 16
+	V12_LOAD_X_PAIR    v67, 48, 51, 52, 55, 32, 48
+
+	V28_SLOT 7, 6, 0, v8,  v9,  v10, v11, v12, v13, v14, v15, v4
+	V28_SLOT 5, 4, 0, v16, v17, v18, v19, v20, v21, v22, v23, v5
+	V28_SLOT 3, 2, 0, v24, v25, v26, v27, v28, v29, v30, v31, v6
+	V28_SLOT 1, 0, 1, v32, v33, v34, v35, v36, v37, v38, v39, v7
+
+	DPP_WAVE32_REDUCE  v56, v62, s17, s18
+
+	v_cmpx_eq_u32_e32  0, v0
+	s_cbranch_execz    .L\kname\()_done
+	s_lshl_b32         s18, s3, 2
+	v_mov_b32_e32      v62, s18
+	global_store_b32   v62, v56, s[10:11]
+.L\kname\()_done:
+	s_endpgm
+.L\kname\()_end:
+	.size \kname, .L\kname\()_end - \kname
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel \kname
+		.amdhsa_group_segment_fixed_size 65536
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 40
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 72
+		.amdhsa_next_free_sgpr 24
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode \wgp_mode
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+.endm
+
+DEFINE_V33_ABL gemv_q4_split_v33a, 1, 1, "glc dlc slc"
+DEFINE_V33_ABL gemv_q4_split_v33b, 0, 1, "glc slc"
+DEFINE_V33_ABL gemv_q4_split_v33c, 0, 0, "glc dlc slc"
+DEFINE_V33_ABL gemv_q4_split_v33d, 0, 0, "glc slc"
+DEFINE_V33_ABL gemv_q4_split_v33e, 1, 0, "glc dlc slc"
+
+// ============================================================================
+// Kernels 106-108 (v34a..c): 2 waves/WG (64 thr, 4096 WGs) sweeping 2 & 3
+//   waves/CU (80 & 120 active waves across all 40 CUs) to find the exact apex!
+//   - v34a: WGP_MODE=1, 65536 B LDS -> 2 WGs/WGP = 4 waves/WGP = 2 waves/CU!
+//   - v34b: WGP_MODE=1, 40960 B LDS -> 3 WGs/WGP = 6 waves/WGP = 3 waves/CU!
+//   - v34c: WGP_MODE=0, 65536 B LDS -> 1 WG/CU   = 2 waves/CU!
+// ============================================================================
+.macro DEFINE_V34_2W kname, lds_bytes, wgp_mode
+	.text
+	.protected \kname
+	.globl     \kname
+	.p2align   8
+	.type      \kname,@function
+\kname:
+	s_load_b128        s[4:7],   s[0:1], 0x0
+	s_load_b128        s[8:11],  s[0:1], 0x10
+	s_load_b64         s[12:13], s[0:1], 0x20
+
+	// row = wg_id * 2 + (v0 >> 5) -> s3
+	v_lshrrev_b32_e32  v1, 5, v0
+	v_lshl_add_u32     v1, s2, 1, v1
+	v_readfirstlane_b32 s3, v1
+	v_lshlrev_b32_e32  v1, 4, v0            // 0..1008
+
+	v_add_nc_u32_e32   v68, 4096,  v1
+	v_add_nc_u32_e32   v69, 8192,  v1
+	v_add_nc_u32_e32   v70, 12288, v1
+
+	// v2 = swiz(v1) since v1 < 1024 -> (v1>>10)==0!
+	v_lshrrev_b32_e32  v2, 7, v1
+	v_and_b32_e32      v2, 7, v2
+	v_lshlrev_b32_e32  v2, 4, v2
+	v_xor_b32_e32      v2, v1, v2
+
+	s_waitcnt          lgkmcnt(0)
+
+	// Burst 1: 16 x loads covering x[0..16383]
+	global_load_b128   v[4:7],   v1,  s[8:9]
+	global_load_b128   v[8:11],  v1,  s[8:9] offset:1024
+	global_load_b128   v[12:15], v1,  s[8:9] offset:2048
+	global_load_b128   v[16:19], v1,  s[8:9] offset:3072
+	global_load_b128   v[20:23], v68, s[8:9]
+	global_load_b128   v[24:27], v68, s[8:9] offset:1024
+	global_load_b128   v[28:31], v68, s[8:9] offset:2048
+	global_load_b128   v[32:35], v68, s[8:9] offset:3072
+	global_load_b128   v[36:39], v69, s[8:9]
+	global_load_b128   v[40:43], v69, s[8:9] offset:1024
+	global_load_b128   v[44:47], v69, s[8:9] offset:2048
+	global_load_b128   v[48:51], v69, s[8:9] offset:3072
+	global_load_b128   v[52:55], v70, s[8:9]
+	global_load_b128   v[56:59], v70, s[8:9] offset:1024
+	global_load_b128   v[60:63], v70, s[8:9] offset:2048
+	global_load_b128   v[64:67], v70, s[8:9] offset:3072
+
+	s_lshr_b32         s14, s12, 1
+	s_lshr_b32         s15, s12, 4
+	s_add_u32          s14, s14, s15
+	s_mul_i32          s17, s3, s14
+	s_mul_hi_u32       s18, s3, s14
+	s_add_u32          s4, s4, s17
+	s_addc_u32         s5, s5, s18
+
+	v_add_nc_u32_e32   v1,  16384, v1
+	v_add_nc_u32_e32   v68, 16384, v68
+	v_add_nc_u32_e32   v69, 16384, v69
+	v_add_nc_u32_e32   v70, 16384, v70
+
+	// Drain Burst 1 -> 0..15360 LDS (v2 steps p=0..7 twice, ending back at p=0!)
+	s_waitcnt          vmcnt(15)
+	ds_store_b128      v2, v[4:7]
+	v_xor_b32_e32      v2, 0x10, v2
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v2, v[8:11]   offset:1024
+	v_xor_b32_e32      v2, 0x30, v2
+	s_waitcnt          vmcnt(13)
+	ds_store_b128      v2, v[12:15]  offset:2048
+	v_xor_b32_e32      v2, 0x10, v2
+	s_waitcnt          vmcnt(12)
+	ds_store_b128      v2, v[16:19]  offset:3072
+	v_xor_b32_e32      v2, 0x70, v2
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v2, v[20:23]  offset:4096
+	v_xor_b32_e32      v2, 0x10, v2
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v2, v[24:27]  offset:5120
+	v_xor_b32_e32      v2, 0x30, v2
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v2, v[28:31]  offset:6144
+	v_xor_b32_e32      v2, 0x10, v2
+	s_waitcnt          vmcnt(8)
+	ds_store_b128      v2, v[32:35]  offset:7168
+	v_xor_b32_e32      v2, 0x70, v2
+	s_waitcnt          vmcnt(7)
+	ds_store_b128      v2, v[36:39]  offset:8192
+	v_xor_b32_e32      v2, 0x10, v2
+	s_waitcnt          vmcnt(6)
+	ds_store_b128      v2, v[40:43]  offset:9216
+	v_xor_b32_e32      v2, 0x30, v2
+	s_waitcnt          vmcnt(5)
+	ds_store_b128      v2, v[44:47]  offset:10240
+	v_xor_b32_e32      v2, 0x10, v2
+	s_waitcnt          vmcnt(4)
+	ds_store_b128      v2, v[48:51]  offset:11264
+	v_xor_b32_e32      v2, 0x70, v2
+	s_waitcnt          vmcnt(3)
+	ds_store_b128      v2, v[52:55]  offset:12288
+	v_xor_b32_e32      v2, 0x10, v2
+	s_waitcnt          vmcnt(2)
+	ds_store_b128      v2, v[56:59]  offset:13312
+	v_xor_b32_e32      v2, 0x30, v2
+	s_waitcnt          vmcnt(1)
+	ds_store_b128      v2, v[60:63]  offset:14336
+	v_xor_b32_e32      v2, 0x10, v2
+	s_waitcnt          vmcnt(0)
+	ds_store_b128      v2, v[64:67]  offset:15360
+	v_xor_b32_e32      v2, 0x70, v2
+
+	// Burst 2: 16 x loads covering x[16384..32767]
+	global_load_b128   v[4:7],   v1,  s[8:9]
+	global_load_b128   v[8:11],  v1,  s[8:9] offset:1024
+	global_load_b128   v[12:15], v1,  s[8:9] offset:2048
+	global_load_b128   v[16:19], v1,  s[8:9] offset:3072
+	global_load_b128   v[20:23], v68, s[8:9]
+	global_load_b128   v[24:27], v68, s[8:9] offset:1024
+	global_load_b128   v[28:31], v68, s[8:9] offset:2048
+	global_load_b128   v[32:35], v68, s[8:9] offset:3072
+	global_load_b128   v[36:39], v69, s[8:9]
+	global_load_b128   v[40:43], v69, s[8:9] offset:1024
+	global_load_b128   v[44:47], v69, s[8:9] offset:2048
+	global_load_b128   v[48:51], v69, s[8:9] offset:3072
+	global_load_b128   v[52:55], v70, s[8:9]
+	global_load_b128   v[56:59], v70, s[8:9] offset:1024
+	global_load_b128   v[60:63], v70, s[8:9] offset:2048
+	global_load_b128   v[64:67], v70, s[8:9] offset:3072
+
+	v_and_b32_e32      v0, 31, v0
+	v_lshlrev_b32_e32  v1, 4, v0
+	v_add_nc_u32_e32   v71, 4096, v1
+	v_lshlrev_b32_e32  v3, 8, v0
+
+	// Drain first 9 of Burst 2 -> free v[4:39] -> fire all 9 LPDDR5X weights early!
+	s_waitcnt          vmcnt(15)
+	ds_store_b128      v2, v[4:7]    offset:16384
+	v_xor_b32_e32      v2, 0x10, v2
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v2, v[8:11]   offset:17408
+	v_xor_b32_e32      v2, 0x30, v2
+	s_waitcnt          vmcnt(13)
+	ds_store_b128      v2, v[12:15]  offset:18432
+	v_xor_b32_e32      v2, 0x10, v2
+	s_waitcnt          vmcnt(12)
+	ds_store_b128      v2, v[16:19]  offset:19456
+	v_xor_b32_e32      v2, 0x70, v2
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v2, v[20:23]  offset:20480
+	v_xor_b32_e32      v2, 0x10, v2
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v2, v[24:27]  offset:21504
+	v_xor_b32_e32      v2, 0x30, v2
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v2, v[28:31]  offset:22528
+	v_xor_b32_e32      v2, 0x10, v2
+	s_waitcnt          vmcnt(8)
+	ds_store_b128      v2, v[32:35]  offset:23552
+	v_xor_b32_e32      v2, 0x70, v2
+	s_waitcnt          vmcnt(7)
+	ds_store_b128      v2, v[36:39]  offset:24576
+	v_xor_b32_e32      v2, 0x10, v2
+
+	global_load_b128   v[4:7],   v1,  s[4:5]             glc dlc slc
+	global_load_b128   v[8:11],  v1,  s[4:5] offset:512  glc dlc slc
+	global_load_b128   v[12:15], v1,  s[4:5] offset:1024 glc dlc slc
+	global_load_b128   v[16:19], v1,  s[4:5] offset:1536 glc dlc slc
+	global_load_b128   v[20:23], v1,  s[4:5] offset:2048 glc dlc slc
+	global_load_b128   v[24:27], v1,  s[4:5] offset:2560 glc dlc slc
+	global_load_b128   v[28:31], v1,  s[4:5] offset:3072 glc dlc slc
+	global_load_b128   v[32:35], v1,  s[4:5] offset:3584 glc dlc slc
+	global_load_b128   v[36:39], v71, s[4:5]             glc dlc slc
+
+	s_waitcnt          vmcnt(15)
+	ds_store_b128      v2, v[40:43]  offset:25600
+	v_xor_b32_e32      v2, 0x30, v2
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v2, v[44:47]  offset:26624
+	v_xor_b32_e32      v2, 0x10, v2
+	s_waitcnt          vmcnt(13)
+	ds_store_b128      v2, v[48:51]  offset:27648
+	v_xor_b32_e32      v2, 0x70, v2
+	s_waitcnt          vmcnt(12)
+	ds_store_b128      v2, v[52:55]  offset:28672
+	v_xor_b32_e32      v2, 0x10, v2
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v2, v[56:59]  offset:29696
+	v_xor_b32_e32      v2, 0x30, v2
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v2, v[60:63]  offset:30720
+	v_xor_b32_e32      v2, 0x10, v2
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v2, v[64:67]  offset:31744
+
+	v_lshrrev_b32_e32  v59, 7, v3
+	v_lshrrev_b32_e32  v60, 10, v3
+	v_xor_b32_e32      v59, v59, v60
+	v_and_b32_e32      v59, 7, v59
+	v_lshlrev_b32_e32  v59, 4, v59
+	v_or_b32_e32       v3, v3, v59
+
+	v_mov_b32_e32      v56, 0
+	s_mov_b32          s16, 0xc1000000
+	s_mov_b32          s19, 0x0f0f0f0f
+
+	s_waitcnt          lgkmcnt(0)
+	s_barrier
+
+	V12_LOAD_X_PAIR    v67, 40, 43, 44, 47, 0, 16
+	V12_LOAD_X_PAIR    v67, 48, 51, 52, 55, 32, 48
+
+	V28_SLOT 7, 6, 0, v8,  v9,  v10, v11, v12, v13, v14, v15, v4
+	V28_SLOT 5, 4, 0, v16, v17, v18, v19, v20, v21, v22, v23, v5
+	V28_SLOT 3, 2, 0, v24, v25, v26, v27, v28, v29, v30, v31, v6
+	V28_SLOT 1, 0, 1, v32, v33, v34, v35, v36, v37, v38, v39, v7
+
+	DPP_WAVE32_REDUCE  v56, v62, s17, s18
+
+	v_cmpx_eq_u32_e32  0, v0
+	s_cbranch_execz    .L\kname\()_done
+	s_lshl_b32         s18, s3, 2
+	v_mov_b32_e32      v62, s18
+	global_store_b32   v62, v56, s[10:11]
+.L\kname\()_done:
+	s_endpgm
+.L\kname\()_end:
+	.size \kname, .L\kname\()_end - \kname
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel \kname
+		.amdhsa_group_segment_fixed_size \lds_bytes
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 40
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 72
+		.amdhsa_next_free_sgpr 24
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode \wgp_mode
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+.endm
+
+DEFINE_V34_2W gemv_q4_split_v34a, 65536, 1
+DEFINE_V34_2W gemv_q4_split_v34b, 40960, 1
+DEFINE_V34_2W gemv_q4_split_v34c, 65536, 0
+
+// ============================================================================
+// Kernels 95-97 (v32b..d): Zero-bubble R=2 (2 contiguous rows/wave = 8 rows/WG
+//   = 36 KiB/WG, HALF the L2->LDS x traffic & HALF the s_barriers!) with full
+//   Q4_V27_WORD + V28_SLOT at exact 72 VGPRs + rolling cross-row weight issue!
+//   - v32b: WGP_MODE=1, 65536 B LDS -> 2 WGs/WGP = 4 waves/CU (matches v31b!)
+//   - v32c: WGP_MODE=1, 32768 B LDS -> 4 WGs/WGP = 8 waves/CU
+//   - v32d: WGP_MODE=0, 32768 B LDS -> 2 WGs/CU  = 8 waves/CU
+// ============================================================================
+.macro DEFINE_V32_R2 kname, lds_bytes, wgp_mode
+	.text
+	.protected \kname
+	.globl     \kname
+	.p2align   8
+	.type      \kname,@function
+\kname:
+	s_load_b128        s[4:7],   s[0:1], 0x0
+	s_load_b128        s[8:11],  s[0:1], 0x10
+	s_load_b64         s[12:13], s[0:1], 0x20
+
+	// row0 = (wg_id * 4 + wave_id) * 2 -> s3
+	v_lshrrev_b32_e32  v1, 5, v0
+	v_lshl_add_u32     v1, s2, 2, v1
+	v_lshlrev_b32_e32  v1, 1, v1
+	v_readfirstlane_b32 s3, v1
+	v_lshlrev_b32_e32  v1, 4, v0
+
+	v_add_nc_u32_e32   v68, 4096,  v1
+	v_add_nc_u32_e32   v69, 8192,  v1
+	v_add_nc_u32_e32   v70, 12288, v1
+	v_add_nc_u32_e32   v71, 16384, v1
+
+	s_waitcnt          lgkmcnt(0)
+
+	// Single 16-deep L2 burst: ALL 32 KiB of x (reused across BOTH Row 0 and Row 1!)
+	global_load_b128   v[4:7],   v1,  s[8:9]
+	global_load_b128   v[8:11],  v1,  s[8:9] offset:2048
+	global_load_b128   v[12:15], v68, s[8:9]
+	global_load_b128   v[16:19], v68, s[8:9] offset:2048
+	global_load_b128   v[20:23], v69, s[8:9]
+	global_load_b128   v[24:27], v69, s[8:9] offset:2048
+	global_load_b128   v[28:31], v70, s[8:9]
+	global_load_b128   v[32:35], v70, s[8:9] offset:2048
+
+	v_add_nc_u32_e32   v68, 16384, v68
+	v_add_nc_u32_e32   v69, 16384, v69
+	v_add_nc_u32_e32   v70, 16384, v70
+
+	global_load_b128   v[36:39], v71, s[8:9]
+	global_load_b128   v[40:43], v71, s[8:9] offset:2048
+	global_load_b128   v[44:47], v68, s[8:9]
+	global_load_b128   v[48:51], v68, s[8:9] offset:2048
+	global_load_b128   v[52:55], v69, s[8:9]
+	global_load_b128   v[56:59], v69, s[8:9] offset:2048
+	global_load_b128   v[60:63], v70, s[8:9]
+	global_load_b128   v[64:67], v70, s[8:9] offset:2048
+
+	v_lshrrev_b32_e32  v2,  7, v1
+	v_lshrrev_b32_e32  v71, 10, v1
+	v_xor_b32_e32      v2,  v2, v71
+	v_and_b32_e32      v2,  7, v2
+	v_lshlrev_b32_e32  v2,  4, v2
+	v_xor_b32_e32      v2,  v1, v2
+	v_xor_b32_e32      v68, 0x20, v2
+	v_xor_b32_e32      v69, 0x40, v2
+	v_xor_b32_e32      v70, 0x60, v2
+
+	s_lshr_b32         s14, s12, 1
+	s_lshr_b32         s15, s12, 4
+	s_add_u32          s14, s14, s15        // s14 = row_bytes (4608)
+	s_mul_i32          s17, s3, s14
+	s_mul_hi_u32       s18, s3, s14
+	s_add_u32          s4, s4, s17
+	s_addc_u32         s5, s5, s18
+
+	v_and_b32_e32      v0, 31, v0
+	v_lshlrev_b32_e32  v1, 4, v0
+	v_add_nc_u32_e32   v71, 4096, v1
+	v_lshlrev_b32_e32  v3, 8, v0
+
+	s_waitcnt          vmcnt(15)
+	ds_store_b128      v2,  v[4:7]
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v68, v[8:11]  offset:2048
+	s_waitcnt          vmcnt(13)
+	ds_store_b128      v69, v[12:15] offset:4096
+	s_waitcnt          vmcnt(12)
+	ds_store_b128      v70, v[16:19] offset:6144
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v2,  v[20:23] offset:8192
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v68, v[24:27] offset:10240
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v69, v[28:31] offset:12288
+	s_waitcnt          vmcnt(8)
+	ds_store_b128      v70, v[32:35] offset:14336
+	s_waitcnt          vmcnt(7)
+	ds_store_b128      v2,  v[36:39] offset:16384
+
+	// Fire ALL 9 Row-0 LPDDR5X loads into v[4:39]
+	global_load_b128   v[4:7],   v1,  s[4:5]             glc dlc slc
+	global_load_b128   v[8:11],  v1,  s[4:5] offset:512  glc dlc slc
+	global_load_b128   v[12:15], v1,  s[4:5] offset:1024 glc dlc slc
+	global_load_b128   v[16:19], v1,  s[4:5] offset:1536 glc dlc slc
+	global_load_b128   v[20:23], v1,  s[4:5] offset:2048 glc dlc slc
+	global_load_b128   v[24:27], v1,  s[4:5] offset:2560 glc dlc slc
+	global_load_b128   v[28:31], v1,  s[4:5] offset:3072 glc dlc slc
+	global_load_b128   v[32:35], v1,  s[4:5] offset:3584 glc dlc slc
+	global_load_b128   v[36:39], v71, s[4:5]             glc dlc slc
+
+	// Advance s[4:5] to Row 1 base immediately (Row 0 loads already issued!)
+	s_add_u32          s4, s4, s14
+	s_addc_u32         s5, s5, 0
+
+	s_waitcnt          vmcnt(15)
+	ds_store_b128      v68, v[40:43] offset:18432
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v69, v[44:47] offset:20480
+	s_waitcnt          vmcnt(13)
+	ds_store_b128      v70, v[48:51] offset:22528
+	s_waitcnt          vmcnt(12)
+	ds_store_b128      v2,  v[52:55] offset:24576
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v68, v[56:59] offset:26624
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v69, v[60:63] offset:28672
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v70, v[64:67] offset:30720
+
+	v_lshrrev_b32_e32  v59, 7, v3
+	v_lshrrev_b32_e32  v60, 10, v3
+	v_xor_b32_e32      v59, v59, v60
+	v_and_b32_e32      v59, 7, v59
+	v_lshlrev_b32_e32  v59, 4, v59
+	v_or_b32_e32       v3, v3, v59
+
+	v_mov_b32_e32      v56, 0
+	s_mov_b32          s16, 0xc1000000
+	s_mov_b32          s19, 0x0f0f0f0f
+
+	s_waitcnt          lgkmcnt(0)
+	s_barrier
+
+	// ---- ROW 0 with rolling cross-row prefetch of Row 1 into freed weight slots! ----
+	V12_LOAD_X_PAIR    v67, 40, 43, 44, 47, 0, 16
+	V12_LOAD_X_PAIR    v67, 48, 51, 52, 55, 32, 48
+
+	V28_SLOT 7, 6, 0, v8,  v9,  v10, v11, v12, v13, v14, v15, v4
+	global_load_b128   v[8:11],  v1, s[4:5] offset:512  glc dlc slc
+	global_load_b128   v[12:15], v1, s[4:5] offset:1024 glc dlc slc
+
+	V28_SLOT 7, 6, 0, v16, v17, v18, v19, v20, v21, v22, v23, v5
+	global_load_b128   v[16:19], v1, s[4:5] offset:1536 glc dlc slc
+	global_load_b128   v[20:23], v1, s[4:5] offset:2048 glc dlc slc
+
+	V28_SLOT 7, 6, 0, v24, v25, v26, v27, v28, v29, v30, v31, v6
+	global_load_b128   v[24:27], v1, s[4:5] offset:2560 glc dlc slc
+	global_load_b128   v[28:31], v1, s[4:5] offset:3072 glc dlc slc
+
+	V28_SLOT 7, 6, 1, v32, v33, v34, v35, v36, v37, v38, v39, v7
+
+	// Fire Row-1 scales (v[4:7]) + Slot 3 (v[32:39]) BEFORE Row-0 reduce/store!
+	v_add_nc_u32_e32   v67, 4096, v1
+	global_load_b128   v[4:7],   v1,  s[4:5]             glc dlc slc
+	global_load_b128   v[32:35], v1,  s[4:5] offset:3584 glc dlc slc
+	global_load_b128   v[36:39], v67, s[4:5]             glc dlc slc
+
+	// Row 0 DPP reduction + lane-0 store (exec_lo saved in s20!)
+	DPP_WAVE32_REDUCE  v56, v62, s17, s18
+
+	s_mov_b32          s20, exec_lo
+	v_cmpx_eq_u32_e32  0, v0
+	s_cbranch_execz    .L\kname\()_r0_skip
+	s_lshl_b32         s18, s3, 2
+	v_mov_b32_e32      v62, s18
+	global_store_b32   v62, v56, s[10:11]
+.L\kname\()_r0_skip:
+	s_mov_b32          exec_lo, s20
+	s_add_u32          s3, s3, 1            // row1 = row0 + 1
+
+	// Reset v3 -> v3_init & acc -> 0 (ZERO barrier, x already in LDS!)
+	v_xor_b32_e32      v3, 0x90, v3
+	v_subrev_nc_u32_e32 v3, 24576, v3
+	v_mov_b32_e32      v56, 0
+
+	// ---- ROW 1: Slot 0..2 weights ALREADY in VGPRs; vmcnt(2) guarantees R1_sc ready! ----
+	V12_LOAD_X_PAIR    v67, 40, 43, 44, 47, 0, 16
+	V12_LOAD_X_PAIR    v67, 48, 51, 52, 55, 32, 48
+
+	V28_SLOT 2, 2, 0, v8,  v9,  v10, v11, v12, v13, v14, v15, v4
+	V28_SLOT 2, 2, 0, v16, v17, v18, v19, v20, v21, v22, v23, v5
+	V28_SLOT 2, 2, 0, v24, v25, v26, v27, v28, v29, v30, v31, v6
+	V28_SLOT 1, 0, 1, v32, v33, v34, v35, v36, v37, v38, v39, v7
+
+	DPP_WAVE32_REDUCE  v56, v62, s17, s18
+
+	v_cmpx_eq_u32_e32  0, v0
+	s_cbranch_execz    .L\kname\()_done
+	s_lshl_b32         s18, s3, 2
+	v_mov_b32_e32      v62, s18
+	global_store_b32   v62, v56, s[10:11]
+.L\kname\()_done:
+	s_endpgm
+.L\kname\()_end:
+	.size \kname, .L\kname\()_end - \kname
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel \kname
+		.amdhsa_group_segment_fixed_size \lds_bytes
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 40
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 72
+		.amdhsa_next_free_sgpr 24
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode \wgp_mode
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+.endm
+
+DEFINE_V32_R2 gemv_q4_split_v32b, 65536, 1
+DEFINE_V32_R2 gemv_q4_split_v32c, 32768, 1
+DEFINE_V32_R2 gemv_q4_split_v32d, 32768, 0
+DEFINE_V32_R2 gemv_q4_split_v32e, 40960, 1
+
+// ============================================================================
+// Kernels 76-77 (v29c/v29d): 16 KiB half-LDS -> 4 WGs/CU = 16 waves/CU (2x
+//   occupancy vs 32 KiB LDS!) + t=0 zero-wait issue of ALL 9 LPDDR5X weights
+//   alongside Half-0 8x L2 burst + Half-1 L2 prefetch hidden behind barrier #2!
+// ============================================================================
+.macro DEFINE_V29_16K kname, wgp_mode, use_prio
+	.text
+	.protected \kname
+	.globl     \kname
+	.p2align   8
+	.type      \kname,@function
+\kname:
+.if \use_prio == 1
+	s_setprio          1
+.endif
+	s_load_b128        s[4:7],   s[0:1], 0x0
+	s_load_b128        s[8:11],  s[0:1], 0x10
+	s_load_b64         s[12:13], s[0:1], 0x20
+
+	v_lshrrev_b32_e32  v1, 5, v0
+	v_lshl_add_u32     v1, s2, 2, v1
+	v_readfirstlane_b32 s3, v1
+
+	// Half-0 x addresses in v4..v7 (freed immediately after issuing 8 x loads -> v[40:71]!)
+	v_lshlrev_b32_e32  v4, 4, v0
+	v_add_nc_u32_e32   v5, 4096,  v4
+	v_add_nc_u32_e32   v6, 8192,  v4
+	v_add_nc_u32_e32   v7, 12288, v4
+
+	// Precompute v2 = swizzled LDS offset for tid*16 (0..2032), invariant across Half 0 & Half 1!
+	v_lshrrev_b32_e32  v2, 7, v4
+	v_lshrrev_b32_e32  v3, 10, v4
+	v_xor_b32_e32      v2, v2, v3
+	v_and_b32_e32      v2, 7, v2
+	v_lshlrev_b32_e32  v2, 4, v2
+	v_xor_b32_e32      v2, v4, v2
+
+	// Lane weight offsets (v0 kept unmasked 0..127 for Half 1!)
+	v_and_b32_e32      v1, 31, v0
+	v_lshlrev_b32_e32  v1, 4, v1
+	v_add_nc_u32_e32   v3, 4096, v1
+
+	s_waitcnt          lgkmcnt(0)
+
+	// Row base pointer s[4:5] = packed + row * (K*9/16)
+	s_lshr_b32         s14, s12, 1
+	s_lshr_b32         s15, s12, 4
+	s_add_u32          s14, s14, s15
+	s_mul_i32          s17, s3, s14
+	s_mul_hi_u32       s18, s3, s14
+	s_add_u32          s4, s4, s17
+	s_addc_u32         s5, s5, s18
+
+	// t=0: Fire ALL 8 Half-0 x loads into v[40:71]...
+	global_load_b128   v[40:43], v4, s[8:9]
+	global_load_b128   v[44:47], v4, s[8:9] offset:2048
+	global_load_b128   v[48:51], v5, s[8:9]
+	global_load_b128   v[52:55], v5, s[8:9] offset:2048
+	global_load_b128   v[56:59], v6, s[8:9]
+	global_load_b128   v[60:63], v6, s[8:9] offset:2048
+	global_load_b128   v[64:67], v7, s[8:9]
+	global_load_b128   v[68:71], v7, s[8:9] offset:2048
+
+	// ...AND IMMEDIATELY (ZERO WAIT!) fire ALL 9 LPDDR5X weights+scales into v[4:39]!
+	global_load_b128   v[4:7],   v1, s[4:5]             glc dlc slc
+	global_load_b128   v[8:11],  v1, s[4:5] offset:512  glc dlc slc
+	global_load_b128   v[12:15], v1, s[4:5] offset:1024 glc dlc slc
+	global_load_b128   v[16:19], v1, s[4:5] offset:1536 glc dlc slc
+	global_load_b128   v[20:23], v1, s[4:5] offset:2048 glc dlc slc
+	global_load_b128   v[24:27], v1, s[4:5] offset:2560 glc dlc slc
+	global_load_b128   v[28:31], v1, s[4:5] offset:3072 glc dlc slc
+	global_load_b128   v[32:35], v1, s[4:5] offset:3584 glc dlc slc
+	global_load_b128   v[36:39], v3, s[4:5]             glc dlc slc
+
+	// Drain Half-0's 8 older L2 x loads (vmcnt 16..9) into 16 KiB LDS using in-place XOR on v2!
+	s_waitcnt          vmcnt(16)
+	ds_store_b128      v2, v[40:43]
+	v_xor_b32_e32      v2, 0x20, v2
+	s_waitcnt          vmcnt(15)
+	ds_store_b128      v2, v[44:47] offset:2048
+	v_xor_b32_e32      v2, 0x60, v2
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v2, v[48:51] offset:4096
+	v_xor_b32_e32      v2, 0x20, v2
+	s_waitcnt          vmcnt(13)
+	ds_store_b128      v2, v[52:55] offset:6144
+	v_xor_b32_e32      v2, 0x60, v2
+	s_waitcnt          vmcnt(12)
+	ds_store_b128      v2, v[56:59] offset:8192
+	v_xor_b32_e32      v2, 0x20, v2
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v2, v[60:63] offset:10240
+	v_xor_b32_e32      v2, 0x60, v2
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v2, v[64:67] offset:12288
+	v_xor_b32_e32      v2, 0x20, v2
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v2, v[68:71] offset:14336
+	v_xor_b32_e32      v2, 0x60, v2         // v2 restored to 0x00 for Half 1!
+
+	// Compute lane swizzled LDS read offset v3 = swiz(lane * 256)
+	v_lshlrev_b32_e32  v3, 4, v1            // v1=lane<<4 -> v3=lane<<8
+	v_lshrrev_b32_e32  v59, 7, v3
+	v_lshrrev_b32_e32  v60, 10, v3
+	v_xor_b32_e32      v59, v59, v60
+	v_and_b32_e32      v59, 7, v59
+	v_lshlrev_b32_e32  v59, 4, v59
+	v_or_b32_e32       v3, v3, v59
+
+	v_mov_b32_e32      v56, 0
+	s_mov_b32          s16, 0xc1000000
+	s_mov_b32          s19, 0x0f0f0f0f
+
+	s_waitcnt          lgkmcnt(0)
+	s_barrier
+.if \use_prio == 1
+	s_setprio          0
+.endif
+
+	// ---- Half 0: Slot 0 + Slot 1 (reads LDS 0..16383) ----
+	V12_LOAD_X_PAIR    v67, 40, 43, 44, 47, 0, 16
+	V12_LOAD_X_PAIR    v67, 48, 51, 52, 55, 32, 48
+
+	V28_SLOT 7, 6, 0, v8,  v9,  v10, v11, v12, v13, v14, v15, v4
+	V28_SLOT 5, 4, 1, v16, v17, v18, v19, v20, v21, v22, v23, v5
+
+	// ---- Prefetch Half-1 x[16384..32767] from L2 into free v[40:55] + v[8:23] BEFORE barrier #2! ----
+	v_lshlrev_b32_e32  v57, 4, v0
+	v_add_nc_u32_e32   v57, 16384, v57
+	v_add_nc_u32_e32   v58, 4096,  v57
+	v_add_nc_u32_e32   v59, 8192,  v57
+	v_add_nc_u32_e32   v60, 12288, v57
+
+	global_load_b128   v[40:43], v57, s[8:9]
+	global_load_b128   v[44:47], v57, s[8:9] offset:2048
+	global_load_b128   v[48:51], v58, s[8:9]
+	global_load_b128   v[52:55], v58, s[8:9] offset:2048
+	global_load_b128   v[8:11],  v59, s[8:9]
+	global_load_b128   v[12:15], v59, s[8:9] offset:2048
+	global_load_b128   v[16:19], v60, s[8:9]
+	global_load_b128   v[20:23], v60, s[8:9] offset:2048
+
+	// Barrier #2: all 4 waves done reading Half-0 LDS (L2 serves Half-1 x during barrier!)
+	s_barrier
+
+	// Drain Half-1 x loads (vmcnt 7..0 also guarantees Slot 2 & 3 weights in v[24:39] are 100% ready!)
+	s_waitcnt          vmcnt(7)
+	ds_store_b128      v2, v[40:43]
+	v_xor_b32_e32      v2, 0x20, v2
+	s_waitcnt          vmcnt(6)
+	ds_store_b128      v2, v[44:47] offset:2048
+	v_xor_b32_e32      v2, 0x60, v2
+	s_waitcnt          vmcnt(5)
+	ds_store_b128      v2, v[48:51] offset:4096
+	v_xor_b32_e32      v2, 0x20, v2
+	s_waitcnt          vmcnt(4)
+	ds_store_b128      v2, v[52:55] offset:6144
+	v_xor_b32_e32      v2, 0x60, v2
+	s_waitcnt          vmcnt(3)
+	ds_store_b128      v2, v[8:11]  offset:8192
+	v_xor_b32_e32      v2, 0x20, v2
+	s_waitcnt          vmcnt(2)
+	ds_store_b128      v2, v[12:15] offset:10240
+	v_xor_b32_e32      v2, 0x60, v2
+	s_waitcnt          vmcnt(1)
+	ds_store_b128      v2, v[16:19] offset:12288
+	v_xor_b32_e32      v2, 0x20, v2
+	s_waitcnt          vmcnt(0)
+	ds_store_b128      v2, v[20:23] offset:14336
+
+	// Reset v3 back to v3_init (currently v3_init + 8192 ^ 0x90)
+	v_xor_b32_e32      v3, 0x90, v3
+	v_subrev_nc_u32_e32 v3, 8192, v3
+
+	s_waitcnt          lgkmcnt(0)
+	s_barrier
+
+	// ---- Half 1: Slot 2 + Slot 3 (ALL weights already in VGPRs -> vmcnt(0) is 0-cycle!) ----
+	V12_LOAD_X_PAIR    v67, 40, 43, 44, 47, 0, 16
+	V12_LOAD_X_PAIR    v67, 48, 51, 52, 55, 32, 48
+
+	V28_SLOT 0, 0, 0, v24, v25, v26, v27, v28, v29, v30, v31, v6
+	V28_SLOT 0, 0, 1, v32, v33, v34, v35, v36, v37, v38, v39, v7
+
+	DPP_WAVE32_REDUCE  v56, v62, s17, s18
+
+	v_and_b32_e32      v0, 31, v0
+	v_cmpx_eq_u32_e32  0, v0
+	s_cbranch_execz    .L\kname\()_done
+	s_lshl_b32         s18, s3, 2
+	v_mov_b32_e32      v62, s18
+	global_store_b32   v62, v56, s[10:11]
+.L\kname\()_done:
+	s_endpgm
+.L\kname\()_end:
+	.size \kname, .L\kname\()_end - \kname
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel \kname
+		.amdhsa_group_segment_fixed_size 16384
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 40
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 72
+		.amdhsa_next_free_sgpr 24
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode \wgp_mode
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+.endm
+
+DEFINE_V29_16K gemv_q4_split_v29c, 0, 0
+DEFINE_V29_16K gemv_q4_split_v29d, 1, 0
+DEFINE_V29_16K gemv_q4_split_v29e, 0, 1
+
+// ============================================================================
+// Kernel 79: bw_read_cu_8wcu
+//   Exact same code as bw_read_cu_4w, but with 32 KiB dummy LDS so hardware
+//   caps occupancy at EXACTLY 2 WGs/CU = 8 waves/CU (testing whether the
+//   8-wave/CU LPDDR5X sweet spot lifts the raw read ceiling past 236 GB/s!).
+// ============================================================================
+	.text
+	.protected bw_read_cu_8wcu
+	.globl     bw_read_cu_8wcu
+	.p2align   8
+	.type      bw_read_cu_8wcu,@function
+bw_read_cu_8wcu:
+	s_load_b128        s[4:7], s[0:1], 0x0
+	s_load_b64         s[8:9], s[0:1], 0x10
+
+	v_lshl_add_u32     v1, s2, 7, v0
+	v_dual_mov_b32     v4, 0 :: v_dual_mov_b32 v5, 0
+	v_dual_mov_b32     v6, 0 :: v_dual_mov_b32 v7, 0
+
+	s_waitcnt          lgkmcnt(0)
+
+	s_lshl_b32         s10, s8, 2
+	s_mul_i32          s11, s10, s9
+	s_mul_i32          s12, s2, s11
+	s_mul_hi_u32       s13, s2, s11
+	s_add_u32          s4, s4, s12
+	s_addc_u32         s5, s5, s13
+
+	v_lshlrev_b32_e32  v2, 4, v0
+
+	global_load_b128   v[8:11],  v2, s[4:5]             glc dlc slc
+	global_load_b128   v[12:15], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+	global_load_b128   v[16:19], v2, s[4:5]             glc dlc slc
+	global_load_b128   v[20:23], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+	global_load_b128   v[24:27], v2, s[4:5]             glc dlc slc
+	global_load_b128   v[28:31], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+	global_load_b128   v[32:35], v2, s[4:5]             glc dlc slc
+	global_load_b128   v[36:39], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+
+	s_sub_u32          s10, s10, 8
+	s_cmp_eq_u32       s10, 0
+	s_cbranch_scc1     .Lbw8c_drain
+
+.Lbw8c_loop:
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v8
+	v_add_f32_e32      v5, v5, v9
+	v_add_f32_e32      v6, v6, v10
+	v_add_f32_e32      v7, v7, v11
+	global_load_b128   v[8:11],  v2, s[4:5]             glc dlc slc
+
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v12
+	v_add_f32_e32      v5, v5, v13
+	v_add_f32_e32      v6, v6, v14
+	v_add_f32_e32      v7, v7, v15
+	global_load_b128   v[12:15], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v16
+	v_add_f32_e32      v5, v5, v17
+	v_add_f32_e32      v6, v6, v18
+	v_add_f32_e32      v7, v7, v19
+	global_load_b128   v[16:19], v2, s[4:5]             glc dlc slc
+
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v20
+	v_add_f32_e32      v5, v5, v21
+	v_add_f32_e32      v6, v6, v22
+	v_add_f32_e32      v7, v7, v23
+	global_load_b128   v[20:23], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v24
+	v_add_f32_e32      v5, v5, v25
+	v_add_f32_e32      v6, v6, v26
+	v_add_f32_e32      v7, v7, v27
+	global_load_b128   v[24:27], v2, s[4:5]             glc dlc slc
+
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v28
+	v_add_f32_e32      v5, v5, v29
+	v_add_f32_e32      v6, v6, v30
+	v_add_f32_e32      v7, v7, v31
+	global_load_b128   v[28:31], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v32
+	v_add_f32_e32      v5, v5, v33
+	v_add_f32_e32      v6, v6, v34
+	v_add_f32_e32      v7, v7, v35
+	global_load_b128   v[32:35], v2, s[4:5]             glc dlc slc
+
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v36
+	v_add_f32_e32      v5, v5, v37
+	v_add_f32_e32      v6, v6, v38
+	v_add_f32_e32      v7, v7, v39
+	global_load_b128   v[36:39], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+
+	s_sub_u32          s10, s10, 8
+	s_cmp_gt_u32       s10, 0
+	s_cbranch_scc1     .Lbw8c_loop
+
+.Lbw8c_drain:
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v8
+	v_add_f32_e32      v5, v5, v9
+	v_add_f32_e32      v6, v6, v10
+	v_add_f32_e32      v7, v7, v11
+	s_waitcnt          vmcnt(6)
+	v_add_f32_e32      v4, v4, v12
+	v_add_f32_e32      v5, v5, v13
+	v_add_f32_e32      v6, v6, v14
+	v_add_f32_e32      v7, v7, v15
+	s_waitcnt          vmcnt(5)
+	v_add_f32_e32      v4, v4, v16
+	v_add_f32_e32      v5, v5, v17
+	v_add_f32_e32      v6, v6, v18
+	v_add_f32_e32      v7, v7, v19
+	s_waitcnt          vmcnt(4)
+	v_add_f32_e32      v4, v4, v20
+	v_add_f32_e32      v5, v5, v21
+	v_add_f32_e32      v6, v6, v22
+	v_add_f32_e32      v7, v7, v23
+	s_waitcnt          vmcnt(3)
+	v_add_f32_e32      v4, v4, v24
+	v_add_f32_e32      v5, v5, v25
+	v_add_f32_e32      v6, v6, v26
+	v_add_f32_e32      v7, v7, v27
+	s_waitcnt          vmcnt(2)
+	v_add_f32_e32      v4, v4, v28
+	v_add_f32_e32      v5, v5, v29
+	v_add_f32_e32      v6, v6, v30
+	v_add_f32_e32      v7, v7, v31
+	s_waitcnt          vmcnt(1)
+	v_add_f32_e32      v4, v4, v32
+	v_add_f32_e32      v5, v5, v33
+	v_add_f32_e32      v6, v6, v34
+	v_add_f32_e32      v7, v7, v35
+	s_waitcnt          vmcnt(0)
+	v_add_f32_e32      v4, v4, v36
+	v_add_f32_e32      v5, v5, v37
+	v_add_f32_e32      v6, v6, v38
+	v_add_f32_e32      v7, v7, v39
+
+	v_add_f32_e32      v4, v4, v5
+	v_add_f32_e32      v6, v6, v7
+	v_add_f32_e32      v4, v4, v6
+	v_lshlrev_b32_e32  v1, 2, v1
+	global_store_b32   v1, v4, s[6:7]
+	s_endpgm
+.Lbw8c_end:
+	.size bw_read_cu_8wcu, .Lbw8c_end - bw_read_cu_8wcu
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel bw_read_cu_8wcu
+		.amdhsa_group_segment_fixed_size 32768
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 24
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 40
+		.amdhsa_next_free_sgpr 16
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode 0
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+
+// ============================================================================
+// Kernels 80-83 (v30a..v30d): 8 waves/WG (256 thr, 1024 WGs) + ZERO-WAIT t=0
+//   weight issue (8 x loads into v[40:71] + ALL 9 LPDDR5X weights into v[4:39]
+//   with ZERO overlap!) + ONLY 1 s_barrier + 2x less L2->LDS traffic + V28_SLOT!
+//   Sweeps occupancy cap via LDS size:
+//   - v30a: 36 KiB LDS -> EXACTLY 1 WG/CU = 8 waves/CU (LPDDR5X sweet spot!)
+//   - v30b: 32 KiB LDS -> 2 WGs/CU = 16 waves/CU (comparison)
+//   - v30c: 48 KiB LDS + WGP_MODE=1 -> 2 WGs/WGP = 16 waves/WGP = 8 waves/CU!
+//   - v30d: v30a + s_setprio 1 on memory prologue
+// ============================================================================
+.macro DEFINE_V30_8W kname, lds_bytes, wgp_mode, use_prio
+	.text
+	.protected \kname
+	.globl     \kname
+	.p2align   8
+	.type      \kname,@function
+\kname:
+.if \use_prio == 1
+	s_setprio          1
+.endif
+	s_load_b128        s[4:7],   s[0:1], 0x0
+	s_load_b128        s[8:11],  s[0:1], 0x10
+	s_load_b64         s[12:13], s[0:1], 0x20
+
+	// row = wg_id * 8 + (v0 >> 5)
+	v_lshrrev_b32_e32  v1, 5, v0
+	v_lshl_add_u32     v1, s2, 3, v1
+	v_readfirstlane_b32 s3, v1
+
+	// 8 x-load addresses for 256 threads (stride 4096 B) in v4..v7
+	v_lshlrev_b32_e32  v4, 4, v0
+	v_add_nc_u32_e32   v5, 4096,  v4
+	v_add_nc_u32_e32   v6, 8192,  v4
+	v_add_nc_u32_e32   v7, 12288, v4
+
+	// v2 = swiz(v4); odd passes (+4096, +12288, +20480, +28672) simply XOR 0x40!
+	v_lshrrev_b32_e32  v2, 7, v4
+	v_lshrrev_b32_e32  v3, 10, v4
+	v_xor_b32_e32      v2, v2, v3
+	v_and_b32_e32      v2, 7, v2
+	v_lshlrev_b32_e32  v2, 4, v2
+	v_xor_b32_e32      v2, v4, v2
+
+	v_and_b32_e32      v0, 31, v0
+	v_lshlrev_b32_e32  v1, 4, v0
+	v_add_nc_u32_e32   v3, 4096, v1
+
+	s_waitcnt          lgkmcnt(0)
+
+	// Row base pointer s[4:5] = packed + row * (K*9/16)
+	s_lshr_b32         s14, s12, 1
+	s_lshr_b32         s15, s12, 4
+	s_add_u32          s14, s14, s15
+	s_mul_i32          s17, s3, s14
+	s_mul_hi_u32       s18, s3, s14
+	s_add_u32          s4, s4, s17
+	s_addc_u32         s5, s5, s18
+
+	// t=0: Fire ALL 8 L2 x loads into v[40:71] (ALL 32 KiB of x in one 8-deep burst!)
+	global_load_b128   v[40:43], v4, s[8:9]
+	global_load_b128   v[44:47], v5, s[8:9]
+	global_load_b128   v[48:51], v6, s[8:9]
+	global_load_b128   v[52:55], v7, s[8:9]
+	v_add_nc_u32_e32   v4, 16384, v4
+	v_add_nc_u32_e32   v5, 16384, v5
+	v_add_nc_u32_e32   v6, 16384, v6
+	v_add_nc_u32_e32   v7, 16384, v7
+	global_load_b128   v[56:59], v4, s[8:9]
+	global_load_b128   v[60:63], v5, s[8:9]
+	global_load_b128   v[64:67], v6, s[8:9]
+	global_load_b128   v[68:71], v7, s[8:9]
+
+	// ...AND IMMEDIATELY (ZERO WAIT!) fire ALL 9 LPDDR5X weight+scale loads into v[4:39]!
+	global_load_b128   v[4:7],   v1, s[4:5]             glc dlc slc
+	global_load_b128   v[8:11],  v1, s[4:5] offset:512  glc dlc slc
+	global_load_b128   v[12:15], v1, s[4:5] offset:1024 glc dlc slc
+	global_load_b128   v[16:19], v1, s[4:5] offset:1536 glc dlc slc
+	global_load_b128   v[20:23], v1, s[4:5] offset:2048 glc dlc slc
+	global_load_b128   v[24:27], v1, s[4:5] offset:2560 glc dlc slc
+	global_load_b128   v[28:31], v1, s[4:5] offset:3072 glc dlc slc
+	global_load_b128   v[32:35], v1, s[4:5] offset:3584 glc dlc slc
+	global_load_b128   v[36:39], v3, s[4:5]             glc dlc slc
+
+	// Drain ALL 8 older L2 x loads (vmcnt 16..9) into 32 KiB LDS (simple alternating ^0x40!)
+	s_waitcnt          vmcnt(16)
+	ds_store_b128      v2, v[40:43]
+	v_xor_b32_e32      v2, 0x40, v2
+	s_waitcnt          vmcnt(15)
+	ds_store_b128      v2, v[44:47] offset:4096
+	v_xor_b32_e32      v2, 0x40, v2
+	s_waitcnt          vmcnt(14)
+	ds_store_b128      v2, v[48:51] offset:8192
+	v_xor_b32_e32      v2, 0x40, v2
+	s_waitcnt          vmcnt(13)
+	ds_store_b128      v2, v[52:55] offset:12288
+	v_xor_b32_e32      v2, 0x40, v2
+	s_waitcnt          vmcnt(12)
+	ds_store_b128      v2, v[56:59] offset:16384
+	v_xor_b32_e32      v2, 0x40, v2
+	s_waitcnt          vmcnt(11)
+	ds_store_b128      v2, v[60:63] offset:20480
+	v_xor_b32_e32      v2, 0x40, v2
+	s_waitcnt          vmcnt(10)
+	ds_store_b128      v2, v[64:67] offset:24576
+	v_xor_b32_e32      v2, 0x40, v2
+	s_waitcnt          vmcnt(9)
+	ds_store_b128      v2, v[68:71] offset:28672
+
+	// Lane swizzled LDS read offset v3 = swiz(lane * 256)
+	v_lshlrev_b32_e32  v3, 8, v0
+	v_lshrrev_b32_e32  v59, 7, v3
+	v_lshrrev_b32_e32  v60, 10, v3
+	v_xor_b32_e32      v59, v59, v60
+	v_and_b32_e32      v59, 7, v59
+	v_lshlrev_b32_e32  v59, 4, v59
+	v_or_b32_e32       v3, v3, v59
+
+	v_mov_b32_e32      v56, 0
+	s_mov_b32          s16, 0xc1000000
+	s_mov_b32          s19, 0x0f0f0f0f
+
+	s_waitcnt          lgkmcnt(0)
+	s_barrier
+.if \use_prio == 1
+	s_setprio          0
+.endif
+
+	V12_LOAD_X_PAIR    v67, 40, 43, 44, 47, 0, 16
+	V12_LOAD_X_PAIR    v67, 48, 51, 52, 55, 32, 48
+
+	V28_SLOT 7, 6, 0, v8,  v9,  v10, v11, v12, v13, v14, v15, v4
+	V28_SLOT 5, 4, 0, v16, v17, v18, v19, v20, v21, v22, v23, v5
+	V28_SLOT 3, 2, 0, v24, v25, v26, v27, v28, v29, v30, v31, v6
+	V28_SLOT 1, 0, 1, v32, v33, v34, v35, v36, v37, v38, v39, v7
+
+	DPP_WAVE32_REDUCE  v56, v62, s17, s18
+
+	v_cmpx_eq_u32_e32  0, v0
+	s_cbranch_execz    .L\kname\()_done
+	s_lshl_b32         s18, s3, 2
+	v_mov_b32_e32      v62, s18
+	global_store_b32   v62, v56, s[10:11]
+.L\kname\()_done:
+	s_endpgm
+.L\kname\()_end:
+	.size \kname, .L\kname\()_end - \kname
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel \kname
+		.amdhsa_group_segment_fixed_size \lds_bytes
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 40
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 72
+		.amdhsa_next_free_sgpr 24
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode \wgp_mode
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+.endm
+
+DEFINE_V30_8W gemv_q4_split_v30a, 36864, 0, 0
+DEFINE_V30_8W gemv_q4_split_v30b, 32768, 0, 0
+DEFINE_V30_8W gemv_q4_split_v30c, 49152, 1, 0
+DEFINE_V30_8W gemv_q4_split_v30d, 36864, 0, 1
+DEFINE_V30_8W gemv_q4_split_v30e, 40960, 1, 0
+DEFINE_V30_8W gemv_q4_split_v30f, 32768, 1, 0
+DEFINE_V30_8W gemv_q4_split_v30g, 65536, 1, 0
+DEFINE_V30_8W gemv_q4_split_v30h, 49152, 1, 1
+DEFINE_V30_8W gemv_q4_split_v31d, 65536, 0, 0
+
+// Kernel 88: v30i = v30c (8w WGP 48K LDS) but draining 8 x-loads BEFORE firing 9 weights
+	.text
+	.protected gemv_q4_split_v30i
+	.globl     gemv_q4_split_v30i
+	.p2align   8
+	.type      gemv_q4_split_v30i,@function
+gemv_q4_split_v30i:
+	s_load_b128        s[4:7],   s[0:1], 0x0
+	s_load_b128        s[8:11],  s[0:1], 0x10
+	s_load_b64         s[12:13], s[0:1], 0x20
+
+	v_lshrrev_b32_e32  v1, 5, v0
+	v_lshl_add_u32     v1, s2, 3, v1
+	v_readfirstlane_b32 s3, v1
+
+	v_lshlrev_b32_e32  v4, 4, v0
+	v_add_nc_u32_e32   v5, 4096,  v4
+	v_add_nc_u32_e32   v6, 8192,  v4
+	v_add_nc_u32_e32   v7, 12288, v4
+
+	v_lshrrev_b32_e32  v2, 7, v4
+	v_lshrrev_b32_e32  v3, 10, v4
+	v_xor_b32_e32      v2, v2, v3
+	v_and_b32_e32      v2, 7, v2
+	v_lshlrev_b32_e32  v2, 4, v2
+	v_xor_b32_e32      v2, v4, v2
+
+	v_and_b32_e32      v0, 31, v0
+	v_lshlrev_b32_e32  v1, 4, v0
+	v_add_nc_u32_e32   v3, 4096, v1
+
+	s_waitcnt          lgkmcnt(0)
+
+	s_lshr_b32         s14, s12, 1
+	s_lshr_b32         s15, s12, 4
+	s_add_u32          s14, s14, s15
+	s_mul_i32          s17, s3, s14
+	s_mul_hi_u32       s18, s3, s14
+	s_add_u32          s4, s4, s17
+	s_addc_u32         s5, s5, s18
+
+	global_load_b128   v[40:43], v4, s[8:9]
+	global_load_b128   v[44:47], v5, s[8:9]
+	global_load_b128   v[48:51], v6, s[8:9]
+	global_load_b128   v[52:55], v7, s[8:9]
+	v_add_nc_u32_e32   v4, 16384, v4
+	v_add_nc_u32_e32   v5, 16384, v5
+	v_add_nc_u32_e32   v6, 16384, v6
+	v_add_nc_u32_e32   v7, 16384, v7
+	global_load_b128   v[56:59], v4, s[8:9]
+	global_load_b128   v[60:63], v5, s[8:9]
+	global_load_b128   v[64:67], v6, s[8:9]
+	global_load_b128   v[68:71], v7, s[8:9]
+
+	s_waitcnt          vmcnt(7)
+	ds_store_b128      v2, v[40:43]
+	v_xor_b32_e32      v2, 0x40, v2
+	s_waitcnt          vmcnt(6)
+	ds_store_b128      v2, v[44:47] offset:4096
+	v_xor_b32_e32      v2, 0x40, v2
+	s_waitcnt          vmcnt(5)
+	ds_store_b128      v2, v[48:51] offset:8192
+	v_xor_b32_e32      v2, 0x40, v2
+	s_waitcnt          vmcnt(4)
+	ds_store_b128      v2, v[52:55] offset:12288
+	v_xor_b32_e32      v2, 0x40, v2
+	s_waitcnt          vmcnt(3)
+	ds_store_b128      v2, v[56:59] offset:16384
+	v_xor_b32_e32      v2, 0x40, v2
+	s_waitcnt          vmcnt(2)
+	ds_store_b128      v2, v[60:63] offset:20480
+	v_xor_b32_e32      v2, 0x40, v2
+	s_waitcnt          vmcnt(1)
+	ds_store_b128      v2, v[64:67] offset:24576
+	v_xor_b32_e32      v2, 0x40, v2
+	s_waitcnt          vmcnt(0)
+	ds_store_b128      v2, v[68:71] offset:28672
+
+	global_load_b128   v[4:7],   v1, s[4:5]             glc dlc slc
+	global_load_b128   v[8:11],  v1, s[4:5] offset:512  glc dlc slc
+	global_load_b128   v[12:15], v1, s[4:5] offset:1024 glc dlc slc
+	global_load_b128   v[16:19], v1, s[4:5] offset:1536 glc dlc slc
+	global_load_b128   v[20:23], v1, s[4:5] offset:2048 glc dlc slc
+	global_load_b128   v[24:27], v1, s[4:5] offset:2560 glc dlc slc
+	global_load_b128   v[28:31], v1, s[4:5] offset:3072 glc dlc slc
+	global_load_b128   v[32:35], v1, s[4:5] offset:3584 glc dlc slc
+	global_load_b128   v[36:39], v3, s[4:5]             glc dlc slc
+
+	v_lshlrev_b32_e32  v3, 8, v0
+	v_lshrrev_b32_e32  v59, 7, v3
+	v_lshrrev_b32_e32  v60, 10, v3
+	v_xor_b32_e32      v59, v59, v60
+	v_and_b32_e32      v59, 7, v59
+	v_lshlrev_b32_e32  v59, 4, v59
+	v_or_b32_e32       v3, v3, v59
+
+	v_mov_b32_e32      v56, 0
+	s_mov_b32          s16, 0xc1000000
+	s_mov_b32          s19, 0x0f0f0f0f
+
+	s_waitcnt          lgkmcnt(0)
+	s_barrier
+
+	V12_LOAD_X_PAIR    v67, 40, 43, 44, 47, 0, 16
+	V12_LOAD_X_PAIR    v67, 48, 51, 52, 55, 32, 48
+
+	V28_SLOT 7, 6, 0, v8,  v9,  v10, v11, v12, v13, v14, v15, v4
+	V28_SLOT 5, 4, 0, v16, v17, v18, v19, v20, v21, v22, v23, v5
+	V28_SLOT 3, 2, 0, v24, v25, v26, v27, v28, v29, v30, v31, v6
+	V28_SLOT 1, 0, 1, v32, v33, v34, v35, v36, v37, v38, v39, v7
+
+	DPP_WAVE32_REDUCE  v56, v62, s17, s18
+
+	v_cmpx_eq_u32_e32  0, v0
+	s_cbranch_execz    .Lv30i_done
+	s_lshl_b32         s18, s3, 2
+	v_mov_b32_e32      v62, s18
+	global_store_b32   v62, v56, s[10:11]
+.Lv30i_done:
+	s_endpgm
+.Lv30i_end:
+	.size gemv_q4_split_v30i, .Lv30i_end - gemv_q4_split_v30i
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel gemv_q4_split_v30i
+		.amdhsa_group_segment_fixed_size 49152
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 40
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 72
+		.amdhsa_next_free_sgpr 24
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode 1
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+
+// Kernel 89: bw_read_wgp_8wcu (WGP_MODE=1 + 32 KiB LDS -> 4 WGs/WGP = 16 waves/WGP = 8 waves/CU!)
+	.text
+	.protected bw_read_wgp_8wcu
+	.globl     bw_read_wgp_8wcu
+	.p2align   8
+	.type      bw_read_wgp_8wcu,@function
+bw_read_wgp_8wcu:
+	s_load_b128        s[4:7], s[0:1], 0x0
+	s_load_b64         s[8:9], s[0:1], 0x10
+
+	v_lshl_add_u32     v1, s2, 7, v0
+	v_dual_mov_b32     v4, 0 :: v_dual_mov_b32 v5, 0
+	v_dual_mov_b32     v6, 0 :: v_dual_mov_b32 v7, 0
+
+	s_waitcnt          lgkmcnt(0)
+
+	s_lshl_b32         s10, s8, 2
+	s_mul_i32          s11, s10, s9
+	s_mul_i32          s12, s2, s11
+	s_mul_hi_u32       s13, s2, s11
+	s_add_u32          s4, s4, s12
+	s_addc_u32         s5, s5, s13
+
+	v_lshlrev_b32_e32  v2, 4, v0
+
+	global_load_b128   v[8:11],  v2, s[4:5]             glc dlc slc
+	global_load_b128   v[12:15], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+	global_load_b128   v[16:19], v2, s[4:5]             glc dlc slc
+	global_load_b128   v[20:23], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+	global_load_b128   v[24:27], v2, s[4:5]             glc dlc slc
+	global_load_b128   v[28:31], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+	global_load_b128   v[32:35], v2, s[4:5]             glc dlc slc
+	global_load_b128   v[36:39], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+
+	s_sub_u32          s10, s10, 8
+	s_cmp_eq_u32       s10, 0
+	s_cbranch_scc1     .Lbww8_drain
+
+.Lbww8_loop:
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v8
+	v_add_f32_e32      v5, v5, v9
+	v_add_f32_e32      v6, v6, v10
+	v_add_f32_e32      v7, v7, v11
+	global_load_b128   v[8:11],  v2, s[4:5]             glc dlc slc
+
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v12
+	v_add_f32_e32      v5, v5, v13
+	v_add_f32_e32      v6, v6, v14
+	v_add_f32_e32      v7, v7, v15
+	global_load_b128   v[12:15], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v16
+	v_add_f32_e32      v5, v5, v17
+	v_add_f32_e32      v6, v6, v18
+	v_add_f32_e32      v7, v7, v19
+	global_load_b128   v[16:19], v2, s[4:5]             glc dlc slc
+
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v20
+	v_add_f32_e32      v5, v5, v21
+	v_add_f32_e32      v6, v6, v22
+	v_add_f32_e32      v7, v7, v23
+	global_load_b128   v[20:23], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v24
+	v_add_f32_e32      v5, v5, v25
+	v_add_f32_e32      v6, v6, v26
+	v_add_f32_e32      v7, v7, v27
+	global_load_b128   v[24:27], v2, s[4:5]             glc dlc slc
+
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v28
+	v_add_f32_e32      v5, v5, v29
+	v_add_f32_e32      v6, v6, v30
+	v_add_f32_e32      v7, v7, v31
+	global_load_b128   v[28:31], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v32
+	v_add_f32_e32      v5, v5, v33
+	v_add_f32_e32      v6, v6, v34
+	v_add_f32_e32      v7, v7, v35
+	global_load_b128   v[32:35], v2, s[4:5]             glc dlc slc
+
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v36
+	v_add_f32_e32      v5, v5, v37
+	v_add_f32_e32      v6, v6, v38
+	v_add_f32_e32      v7, v7, v39
+	global_load_b128   v[36:39], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+
+	s_sub_u32          s10, s10, 8
+	s_cmp_gt_u32       s10, 0
+	s_cbranch_scc1     .Lbww8_loop
+
+.Lbww8_drain:
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v8
+	v_add_f32_e32      v5, v5, v9
+	v_add_f32_e32      v6, v6, v10
+	v_add_f32_e32      v7, v7, v11
+	s_waitcnt          vmcnt(6)
+	v_add_f32_e32      v4, v4, v12
+	v_add_f32_e32      v5, v5, v13
+	v_add_f32_e32      v6, v6, v14
+	v_add_f32_e32      v7, v7, v15
+	s_waitcnt          vmcnt(5)
+	v_add_f32_e32      v4, v4, v16
+	v_add_f32_e32      v5, v5, v17
+	v_add_f32_e32      v6, v6, v18
+	v_add_f32_e32      v7, v7, v19
+	s_waitcnt          vmcnt(4)
+	v_add_f32_e32      v4, v4, v20
+	v_add_f32_e32      v5, v5, v21
+	v_add_f32_e32      v6, v6, v22
+	v_add_f32_e32      v7, v7, v23
+	s_waitcnt          vmcnt(3)
+	v_add_f32_e32      v4, v4, v24
+	v_add_f32_e32      v5, v5, v25
+	v_add_f32_e32      v6, v6, v26
+	v_add_f32_e32      v7, v7, v27
+	s_waitcnt          vmcnt(2)
+	v_add_f32_e32      v4, v4, v28
+	v_add_f32_e32      v5, v5, v29
+	v_add_f32_e32      v6, v6, v30
+	v_add_f32_e32      v7, v7, v31
+	s_waitcnt          vmcnt(1)
+	v_add_f32_e32      v4, v4, v32
+	v_add_f32_e32      v5, v5, v33
+	v_add_f32_e32      v6, v6, v34
+	v_add_f32_e32      v7, v7, v35
+	s_waitcnt          vmcnt(0)
+	v_add_f32_e32      v4, v4, v36
+	v_add_f32_e32      v5, v5, v37
+	v_add_f32_e32      v6, v6, v38
+	v_add_f32_e32      v7, v7, v39
+
+	v_add_f32_e32      v4, v4, v5
+	v_add_f32_e32      v6, v6, v7
+	v_add_f32_e32      v4, v4, v6
+	v_lshlrev_b32_e32  v1, 2, v1
+	global_store_b32   v1, v4, s[6:7]
+	s_endpgm
+.Lbww8_end:
+	.size bw_read_wgp_8wcu, .Lbww8_end - bw_read_wgp_8wcu
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel bw_read_wgp_8wcu
+		.amdhsa_group_segment_fixed_size 32768
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 24
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 40
+		.amdhsa_next_free_sgpr 16
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode 1
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+
+// Kernel 94: bw_read_wgp_4wcu (WGP_MODE=1 + 64 KiB LDS -> 2 WGs/WGP = 4 waves/CU!)
+// Kernel 104: bw_read_cu_4wcu  (WGP_MODE=0 + 64 KiB LDS -> 1 WG/CU   = 4 waves/CU!)
+.macro DEFINE_BW_4WCU kname, wgp_mode
+	.text
+	.protected \kname
+	.globl     \kname
+	.p2align   8
+	.type      \kname,@function
+\kname:
+	s_load_b128        s[4:7], s[0:1], 0x0
+	s_load_b64         s[8:9], s[0:1], 0x10
+	v_lshl_add_u32     v1, s2, 7, v0
+	v_dual_mov_b32     v4, 0 :: v_dual_mov_b32 v5, 0
+	v_dual_mov_b32     v6, 0 :: v_dual_mov_b32 v7, 0
+	s_waitcnt          lgkmcnt(0)
+	s_lshl_b32         s10, s8, 2
+	s_mul_i32          s11, s10, s9
+	s_mul_i32          s12, s2, s11
+	s_mul_hi_u32       s13, s2, s11
+	s_add_u32          s4, s4, s12
+	s_addc_u32         s5, s5, s13
+	v_lshlrev_b32_e32  v2, 4, v0
+	global_load_b128   v[8:11],  v2, s[4:5]             glc dlc slc
+	global_load_b128   v[12:15], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+	global_load_b128   v[16:19], v2, s[4:5]             glc dlc slc
+	global_load_b128   v[20:23], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+	global_load_b128   v[24:27], v2, s[4:5]             glc dlc slc
+	global_load_b128   v[28:31], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+	global_load_b128   v[32:35], v2, s[4:5]             glc dlc slc
+	global_load_b128   v[36:39], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+	s_sub_u32          s10, s10, 8
+	s_cmp_eq_u32       s10, 0
+	s_cbranch_scc1     .L\kname\()_drain
+.L\kname\()_loop:
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v8
+	v_add_f32_e32      v5, v5, v9
+	v_add_f32_e32      v6, v6, v10
+	v_add_f32_e32      v7, v7, v11
+	global_load_b128   v[8:11],  v2, s[4:5]             glc dlc slc
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v12
+	v_add_f32_e32      v5, v5, v13
+	v_add_f32_e32      v6, v6, v14
+	v_add_f32_e32      v7, v7, v15
+	global_load_b128   v[12:15], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v16
+	v_add_f32_e32      v5, v5, v17
+	v_add_f32_e32      v6, v6, v18
+	v_add_f32_e32      v7, v7, v19
+	global_load_b128   v[16:19], v2, s[4:5]             glc dlc slc
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v20
+	v_add_f32_e32      v5, v5, v21
+	v_add_f32_e32      v6, v6, v22
+	v_add_f32_e32      v7, v7, v23
+	global_load_b128   v[20:23], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v24
+	v_add_f32_e32      v5, v5, v25
+	v_add_f32_e32      v6, v6, v26
+	v_add_f32_e32      v7, v7, v27
+	global_load_b128   v[24:27], v2, s[4:5]             glc dlc slc
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v28
+	v_add_f32_e32      v5, v5, v29
+	v_add_f32_e32      v6, v6, v30
+	v_add_f32_e32      v7, v7, v31
+	global_load_b128   v[28:31], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v32
+	v_add_f32_e32      v5, v5, v33
+	v_add_f32_e32      v6, v6, v34
+	v_add_f32_e32      v7, v7, v35
+	global_load_b128   v[32:35], v2, s[4:5]             glc dlc slc
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v36
+	v_add_f32_e32      v5, v5, v37
+	v_add_f32_e32      v6, v6, v38
+	v_add_f32_e32      v7, v7, v39
+	global_load_b128   v[36:39], v2, s[4:5] offset:2048 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+	s_sub_u32          s10, s10, 8
+	s_cmp_gt_u32       s10, 0
+	s_cbranch_scc1     .L\kname\()_loop
+.L\kname\()_drain:
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v8
+	v_add_f32_e32      v5, v5, v9
+	v_add_f32_e32      v6, v6, v10
+	v_add_f32_e32      v7, v7, v11
+	s_waitcnt          vmcnt(6)
+	v_add_f32_e32      v4, v4, v12
+	v_add_f32_e32      v5, v5, v13
+	v_add_f32_e32      v6, v6, v14
+	v_add_f32_e32      v7, v7, v15
+	s_waitcnt          vmcnt(5)
+	v_add_f32_e32      v4, v4, v16
+	v_add_f32_e32      v5, v5, v17
+	v_add_f32_e32      v6, v6, v18
+	v_add_f32_e32      v7, v7, v19
+	s_waitcnt          vmcnt(4)
+	v_add_f32_e32      v4, v4, v20
+	v_add_f32_e32      v5, v5, v21
+	v_add_f32_e32      v6, v6, v22
+	v_add_f32_e32      v7, v7, v23
+	s_waitcnt          vmcnt(3)
+	v_add_f32_e32      v4, v4, v24
+	v_add_f32_e32      v5, v5, v25
+	v_add_f32_e32      v6, v6, v26
+	v_add_f32_e32      v7, v7, v27
+	s_waitcnt          vmcnt(2)
+	v_add_f32_e32      v4, v4, v28
+	v_add_f32_e32      v5, v5, v29
+	v_add_f32_e32      v6, v6, v30
+	v_add_f32_e32      v7, v7, v31
+	s_waitcnt          vmcnt(1)
+	v_add_f32_e32      v4, v4, v32
+	v_add_f32_e32      v5, v5, v33
+	v_add_f32_e32      v6, v6, v34
+	v_add_f32_e32      v7, v7, v35
+	s_waitcnt          vmcnt(0)
+	v_add_f32_e32      v4, v4, v36
+	v_add_f32_e32      v5, v5, v37
+	v_add_f32_e32      v6, v6, v38
+	v_add_f32_e32      v7, v7, v39
+	v_add_f32_e32      v4, v4, v5
+	v_add_f32_e32      v6, v6, v7
+	v_add_f32_e32      v4, v4, v6
+	v_lshlrev_b32_e32  v1, 2, v1
+	global_store_b32   v1, v4, s[6:7]
+	s_endpgm
+.L\kname\()_end:
+	.size \kname, .L\kname\()_end - \kname
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel \kname
+		.amdhsa_group_segment_fixed_size 65536
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 24
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 40
+		.amdhsa_next_free_sgpr 16
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode \wgp_mode
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+.endm
+
+DEFINE_BW_4WCU bw_read_wgp_4wcu, 1
+DEFINE_BW_4WCU bw_read_cu_4wcu,  0
+
+// Kernel 105: bw_read_wgp_2wcu (block_x=64, 2w/WG, WGP_MODE=1, 64K LDS -> 2 WGs/WGP = 2 waves/CU!)
+	.text
+	.protected bw_read_wgp_2wcu
+	.globl     bw_read_wgp_2wcu
+	.p2align   8
+	.type      bw_read_wgp_2wcu,@function
+bw_read_wgp_2wcu:
+	s_load_b128        s[4:7], s[0:1], 0x0
+	s_load_b64         s[8:9], s[0:1], 0x10
+	v_lshl_add_u32     v1, s2, 6, v0
+	v_dual_mov_b32     v4, 0 :: v_dual_mov_b32 v5, 0
+	v_dual_mov_b32     v6, 0 :: v_dual_mov_b32 v7, 0
+	s_waitcnt          lgkmcnt(0)
+	s_lshl_b32         s10, s8, 2
+	s_mul_i32          s11, s10, s9
+	s_mul_i32          s12, s2, s11
+	s_mul_hi_u32       s13, s2, s11
+	s_add_u32          s4, s4, s12
+	s_addc_u32         s5, s5, s13
+	v_lshlrev_b32_e32  v2, 4, v0
+	global_load_b128   v[8:11],  v2, s[4:5]             glc dlc slc
+	global_load_b128   v[12:15], v2, s[4:5] offset:1024 glc dlc slc
+	global_load_b128   v[16:19], v2, s[4:5] offset:2048 glc dlc slc
+	global_load_b128   v[20:23], v2, s[4:5] offset:3072 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+	global_load_b128   v[24:27], v2, s[4:5]             glc dlc slc
+	global_load_b128   v[28:31], v2, s[4:5] offset:1024 glc dlc slc
+	global_load_b128   v[32:35], v2, s[4:5] offset:2048 glc dlc slc
+	global_load_b128   v[36:39], v2, s[4:5] offset:3072 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+	s_sub_u32          s10, s10, 8
+	s_cmp_eq_u32       s10, 0
+	s_cbranch_scc1     .Lbww2_drain
+.Lbww2_loop:
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v8
+	v_add_f32_e32      v5, v5, v9
+	v_add_f32_e32      v6, v6, v10
+	v_add_f32_e32      v7, v7, v11
+	global_load_b128   v[8:11],  v2, s[4:5]             glc dlc slc
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v12
+	v_add_f32_e32      v5, v5, v13
+	v_add_f32_e32      v6, v6, v14
+	v_add_f32_e32      v7, v7, v15
+	global_load_b128   v[12:15], v2, s[4:5] offset:1024 glc dlc slc
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v16
+	v_add_f32_e32      v5, v5, v17
+	v_add_f32_e32      v6, v6, v18
+	v_add_f32_e32      v7, v7, v19
+	global_load_b128   v[16:19], v2, s[4:5] offset:2048 glc dlc slc
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v20
+	v_add_f32_e32      v5, v5, v21
+	v_add_f32_e32      v6, v6, v22
+	v_add_f32_e32      v7, v7, v23
+	global_load_b128   v[20:23], v2, s[4:5] offset:3072 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v24
+	v_add_f32_e32      v5, v5, v25
+	v_add_f32_e32      v6, v6, v26
+	v_add_f32_e32      v7, v7, v27
+	global_load_b128   v[24:27], v2, s[4:5]             glc dlc slc
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v28
+	v_add_f32_e32      v5, v5, v29
+	v_add_f32_e32      v6, v6, v30
+	v_add_f32_e32      v7, v7, v31
+	global_load_b128   v[28:31], v2, s[4:5] offset:1024 glc dlc slc
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v32
+	v_add_f32_e32      v5, v5, v33
+	v_add_f32_e32      v6, v6, v34
+	v_add_f32_e32      v7, v7, v35
+	global_load_b128   v[32:35], v2, s[4:5] offset:2048 glc dlc slc
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v36
+	v_add_f32_e32      v5, v5, v37
+	v_add_f32_e32      v6, v6, v38
+	v_add_f32_e32      v7, v7, v39
+	global_load_b128   v[36:39], v2, s[4:5] offset:3072 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+	s_sub_u32          s10, s10, 8
+	s_cmp_gt_u32       s10, 0
+	s_cbranch_scc1     .Lbww2_loop
+.Lbww2_drain:
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v8
+	v_add_f32_e32      v5, v5, v9
+	v_add_f32_e32      v6, v6, v10
+	v_add_f32_e32      v7, v7, v11
+	s_waitcnt          vmcnt(6)
+	v_add_f32_e32      v4, v4, v12
+	v_add_f32_e32      v5, v5, v13
+	v_add_f32_e32      v6, v6, v14
+	v_add_f32_e32      v7, v7, v15
+	s_waitcnt          vmcnt(5)
+	v_add_f32_e32      v4, v4, v16
+	v_add_f32_e32      v5, v5, v17
+	v_add_f32_e32      v6, v6, v18
+	v_add_f32_e32      v7, v7, v19
+	s_waitcnt          vmcnt(4)
+	v_add_f32_e32      v4, v4, v20
+	v_add_f32_e32      v5, v5, v21
+	v_add_f32_e32      v6, v6, v22
+	v_add_f32_e32      v7, v7, v23
+	s_waitcnt          vmcnt(3)
+	v_add_f32_e32      v4, v4, v24
+	v_add_f32_e32      v5, v5, v25
+	v_add_f32_e32      v6, v6, v26
+	v_add_f32_e32      v7, v7, v27
+	s_waitcnt          vmcnt(2)
+	v_add_f32_e32      v4, v4, v28
+	v_add_f32_e32      v5, v5, v29
+	v_add_f32_e32      v6, v6, v30
+	v_add_f32_e32      v7, v7, v31
+	s_waitcnt          vmcnt(1)
+	v_add_f32_e32      v4, v4, v32
+	v_add_f32_e32      v5, v5, v33
+	v_add_f32_e32      v6, v6, v34
+	v_add_f32_e32      v7, v7, v35
+	s_waitcnt          vmcnt(0)
+	v_add_f32_e32      v4, v4, v36
+	v_add_f32_e32      v5, v5, v37
+	v_add_f32_e32      v6, v6, v38
+	v_add_f32_e32      v7, v7, v39
+	v_add_f32_e32      v4, v4, v5
+	v_add_f32_e32      v6, v6, v7
+	v_add_f32_e32      v4, v4, v6
+	v_lshlrev_b32_e32  v1, 2, v1
+	global_store_b32   v1, v4, s[6:7]
+	s_endpgm
+.Lbww2_end:
+	.size bw_read_wgp_2wcu, .Lbww2_end - bw_read_wgp_2wcu
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel bw_read_wgp_2wcu
+		.amdhsa_group_segment_fixed_size 65536
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 24
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 40
+		.amdhsa_next_free_sgpr 16
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode 1
+		.amdhsa_memory_ordered 1
+		.amdhsa_forward_progress 1
+		.amdhsa_shared_vgpr_count 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+
+// Kernel 109: bw_read_wgp_1wcu (block_x=32, 1w/WG, WGP_MODE=1, 64K LDS -> 2 WGs/WGP = 1 wave/CU = 40 active waves!)
+	.text
+	.protected bw_read_wgp_1wcu
+	.globl     bw_read_wgp_1wcu
+	.p2align   8
+	.type      bw_read_wgp_1wcu,@function
+bw_read_wgp_1wcu:
+	s_load_b128        s[4:7], s[0:1], 0x0
+	s_load_b64         s[8:9], s[0:1], 0x10
+	v_lshl_add_u32     v1, s2, 5, v0
+	v_dual_mov_b32     v4, 0 :: v_dual_mov_b32 v5, 0
+	v_dual_mov_b32     v6, 0 :: v_dual_mov_b32 v7, 0
+	s_waitcnt          lgkmcnt(0)
+	s_lshl_b32         s10, s8, 2
+	s_mul_i32          s11, s10, s9
+	s_mul_i32          s12, s2, s11
+	s_mul_hi_u32       s13, s2, s11
+	s_add_u32          s4, s4, s12
+	s_addc_u32         s5, s5, s13
+	v_lshlrev_b32_e32  v2, 4, v0
+	global_load_b128   v[8:11],  v2, s[4:5]             glc dlc slc
+	global_load_b128   v[12:15], v2, s[4:5] offset:512  glc dlc slc
+	global_load_b128   v[16:19], v2, s[4:5] offset:1024 glc dlc slc
+	global_load_b128   v[20:23], v2, s[4:5] offset:1536 glc dlc slc
+	global_load_b128   v[24:27], v2, s[4:5] offset:2048 glc dlc slc
+	global_load_b128   v[28:31], v2, s[4:5] offset:2560 glc dlc slc
+	global_load_b128   v[32:35], v2, s[4:5] offset:3072 glc dlc slc
+	global_load_b128   v[36:39], v2, s[4:5] offset:3584 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+	s_sub_u32          s10, s10, 8
+	s_cmp_eq_u32       s10, 0
+	s_cbranch_scc1     .Lbww1_drain
+.Lbww1_loop:
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v8
+	v_add_f32_e32      v5, v5, v9
+	v_add_f32_e32      v6, v6, v10
+	v_add_f32_e32      v7, v7, v11
+	global_load_b128   v[8:11],  v2, s[4:5]             glc dlc slc
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v12
+	v_add_f32_e32      v5, v5, v13
+	v_add_f32_e32      v6, v6, v14
+	v_add_f32_e32      v7, v7, v15
+	global_load_b128   v[12:15], v2, s[4:5] offset:512  glc dlc slc
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v16
+	v_add_f32_e32      v5, v5, v17
+	v_add_f32_e32      v6, v6, v18
+	v_add_f32_e32      v7, v7, v19
+	global_load_b128   v[16:19], v2, s[4:5] offset:1024 glc dlc slc
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v20
+	v_add_f32_e32      v5, v5, v21
+	v_add_f32_e32      v6, v6, v22
+	v_add_f32_e32      v7, v7, v23
+	global_load_b128   v[20:23], v2, s[4:5] offset:1536 glc dlc slc
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v24
+	v_add_f32_e32      v5, v5, v25
+	v_add_f32_e32      v6, v6, v26
+	v_add_f32_e32      v7, v7, v27
+	global_load_b128   v[24:27], v2, s[4:5] offset:2048 glc dlc slc
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v28
+	v_add_f32_e32      v5, v5, v29
+	v_add_f32_e32      v6, v6, v30
+	v_add_f32_e32      v7, v7, v31
+	global_load_b128   v[28:31], v2, s[4:5] offset:2560 glc dlc slc
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v32
+	v_add_f32_e32      v5, v5, v33
+	v_add_f32_e32      v6, v6, v34
+	v_add_f32_e32      v7, v7, v35
+	global_load_b128   v[32:35], v2, s[4:5] offset:3072 glc dlc slc
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v36
+	v_add_f32_e32      v5, v5, v37
+	v_add_f32_e32      v6, v6, v38
+	v_add_f32_e32      v7, v7, v39
+	global_load_b128   v[36:39], v2, s[4:5] offset:3584 glc dlc slc
+	v_add_nc_u32_e32   v2, 4096, v2
+	s_sub_u32          s10, s10, 8
+	s_cmp_gt_u32       s10, 0
+	s_cbranch_scc1     .Lbww1_loop
+.Lbww1_drain:
+	s_waitcnt          vmcnt(7)
+	v_add_f32_e32      v4, v4, v8
+	v_add_f32_e32      v5, v5, v9
+	v_add_f32_e32      v6, v6, v10
+	v_add_f32_e32      v7, v7, v11
+	s_waitcnt          vmcnt(6)
+	v_add_f32_e32      v4, v4, v12
+	v_add_f32_e32      v5, v5, v13
+	v_add_f32_e32      v6, v6, v14
+	v_add_f32_e32      v7, v7, v15
+	s_waitcnt          vmcnt(5)
+	v_add_f32_e32      v4, v4, v16
+	v_add_f32_e32      v5, v5, v17
+	v_add_f32_e32      v6, v6, v18
+	v_add_f32_e32      v7, v7, v19
+	s_waitcnt          vmcnt(4)
+	v_add_f32_e32      v4, v4, v20
+	v_add_f32_e32      v5, v5, v21
+	v_add_f32_e32      v6, v6, v22
+	v_add_f32_e32      v7, v7, v23
+	s_waitcnt          vmcnt(3)
+	v_add_f32_e32      v4, v4, v24
+	v_add_f32_e32      v5, v5, v25
+	v_add_f32_e32      v6, v6, v26
+	v_add_f32_e32      v7, v7, v27
+	s_waitcnt          vmcnt(2)
+	v_add_f32_e32      v4, v4, v28
+	v_add_f32_e32      v5, v5, v29
+	v_add_f32_e32      v6, v6, v30
+	v_add_f32_e32      v7, v7, v31
+	s_waitcnt          vmcnt(1)
+	v_add_f32_e32      v4, v4, v32
+	v_add_f32_e32      v5, v5, v33
+	v_add_f32_e32      v6, v6, v34
+	v_add_f32_e32      v7, v7, v35
+	s_waitcnt          vmcnt(0)
+	v_add_f32_e32      v4, v4, v36
+	v_add_f32_e32      v5, v5, v37
+	v_add_f32_e32      v6, v6, v38
+	v_add_f32_e32      v7, v7, v39
+	v_add_f32_e32      v4, v4, v5
+	v_add_f32_e32      v6, v6, v7
+	v_add_f32_e32      v4, v4, v6
+	v_lshlrev_b32_e32  v1, 2, v1
+	global_store_b32   v1, v4, s[6:7]
+	s_endpgm
+.Lbww1_end:
+	.size bw_read_wgp_1wcu, .Lbww1_end - bw_read_wgp_1wcu
+
+	.section .rodata,"a",@progbits
+	.p2align 6, 0x0
+	.amdhsa_kernel bw_read_wgp_1wcu
+		.amdhsa_group_segment_fixed_size 65536
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 24
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_wavefront_size32 1
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 40
+		.amdhsa_next_free_sgpr 16
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_workgroup_processor_mode 1
 		.amdhsa_memory_ordered 1
 		.amdhsa_forward_progress 1
 		.amdhsa_shared_vgpr_count 0
@@ -6901,6 +13624,3288 @@ amdhsa.kernels:
     .uniform_work_group_size:    1
     .uses_dynamic_stack:         false
     .vgpr_count:                 62
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v19a
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v19a.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 61
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v19b
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v19b.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 61
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v19c
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v19c.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 61
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   0
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v20a
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v20a.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 61
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   0
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v20b
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v20b.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 61
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   0
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v20c
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v20c.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 61
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        16
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        20
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   0
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       24
+    .max_flat_workgroup_size:    256
+    .name:                       bw_read_cu_gds
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 16
+    .sgpr_spill_count:           0
+    .symbol:                     bw_read_cu_gds.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 32
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   16384
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v21a
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v21a.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 64
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v21d
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v21d.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 61
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    512
+    .name:                       gemv_q4_split_v21e
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v21e.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 61
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v21f
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v21f.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 61
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v21g
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v21g.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 61
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v22a
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v22a.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 61
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v22b
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v22b.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 61
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v22c
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v22c.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 61
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v22d
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v22d.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 61
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v22e
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v22e.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 61
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v22f
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v22f.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 61
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v23a
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v23a.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 61
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v23b
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v23b.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 66
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v23c
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v23c.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 61
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v23d
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v23d.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 61
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v23e
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v23e.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 61
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v23f
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v23f.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 66
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v24a
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v24a.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 67
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v24b
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v24b.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v24c
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v24c.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v24d
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v24d.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 67
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v24e
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v24e.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 67
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v24f
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v24f.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 67
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v25b
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v25b.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v25c
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v25c.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v25d
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v25d.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v25e
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v25e.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v25f
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v25f.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v26a
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v26a.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v26b
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v26b.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v25b_r6
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v25b_r6.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v27a
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v27a.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v27b
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v27b.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v27c
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v27c.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        16
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        20
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   0
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       24
+    .max_flat_workgroup_size:    256
+    .name:                       bw_read_cu_4w
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 16
+    .sgpr_spill_count:           0
+    .symbol:                     bw_read_cu_4w.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 40
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v28a
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v28a.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v28b
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v28b.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v28c
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v28c.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v28d
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v28d.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v28e
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v28e.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v29a
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v29a.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   16384
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v29c
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v29c.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   16384
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v29d
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v29d.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   16384
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v29e
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v29e.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        16
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        20
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       24
+    .max_flat_workgroup_size:    256
+    .name:                       bw_read_cu_8wcu
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 16
+    .sgpr_spill_count:           0
+    .symbol:                     bw_read_cu_8wcu.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 40
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   36864
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v30a
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v30a.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v30b
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v30b.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   49152
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v30c
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v30c.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   36864
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v30d
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v30d.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   40960
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v30e
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v30e.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v30f
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v30f.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   65536
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v30g
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v30g.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   49152
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v30h
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v30h.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   49152
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v30i
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v30i.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        16
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        20
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       24
+    .max_flat_workgroup_size:    256
+    .name:                       bw_read_wgp_8wcu
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 16
+    .sgpr_spill_count:           0
+    .symbol:                     bw_read_wgp_8wcu.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 40
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        16
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        20
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   65536
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       24
+    .max_flat_workgroup_size:    256
+    .name:                       bw_read_wgp_4wcu
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 16
+    .sgpr_spill_count:           0
+    .symbol:                     bw_read_wgp_4wcu.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 40
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        16
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        20
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   65536
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       24
+    .max_flat_workgroup_size:    256
+    .name:                       bw_read_cu_4wcu
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 16
+    .sgpr_spill_count:           0
+    .symbol:                     bw_read_cu_4wcu.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 40
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        16
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        20
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   65536
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       24
+    .max_flat_workgroup_size:    256
+    .name:                       bw_read_wgp_2wcu
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 16
+    .sgpr_spill_count:           0
+    .symbol:                     bw_read_wgp_2wcu.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 40
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   40960
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v31a
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v31a.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   65536
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v31b
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v31b.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v31c
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v31c.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   65536
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v31d
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v31d.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   65536
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v32b
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v32b.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v32c
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v32c.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   32768
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v32d
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v32d.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   40960
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v32e
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v32e.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   65536
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v33a
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v33a.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   65536
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v33b
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v33b.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   65536
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v33c
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v33c.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   65536
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v33d
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v33d.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   65536
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v33e
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v33e.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   0
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        16
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        20
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   65536
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       24
+    .max_flat_workgroup_size:    256
+    .name:                       bw_read_wgp_1wcu
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 16
+    .sgpr_spill_count:           0
+    .symbol:                     bw_read_wgp_1wcu.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 40
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   65536
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v34a
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v34a.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   40960
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v34b
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v34b.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
+    .vgpr_spill_count:           0
+    .wavefront_size:             32
+    .workgroup_processor_mode:   1
+  - .args:
+      - .address_space: global
+        .is_const:      true
+        .offset:        0
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        8
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .is_const:      true
+        .offset:        16
+        .size:          8
+        .value_kind:    global_buffer
+      - .address_space: global
+        .offset:        24
+        .size:          8
+        .value_kind:    global_buffer
+      - .offset:        32
+        .size:          4
+        .value_kind:    by_value
+      - .offset:        36
+        .size:          4
+        .value_kind:    by_value
+    .group_segment_fixed_size:   65536
+    .kernarg_segment_align:      8
+    .kernarg_segment_size:       40
+    .max_flat_workgroup_size:    256
+    .name:                       gemv_q4_split_v34c
+    .private_segment_fixed_size: 0
+    .sgpr_count:                 24
+    .sgpr_spill_count:           0
+    .symbol:                     gemv_q4_split_v34c.kd
+    .uniform_work_group_size:    1
+    .uses_dynamic_stack:         false
+    .vgpr_count:                 72
     .vgpr_spill_count:           0
     .wavefront_size:             32
     .workgroup_processor_mode:   0

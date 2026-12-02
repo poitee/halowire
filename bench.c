@@ -243,17 +243,75 @@ static void repack_q4_groups(const uint32_t* qs, const uint16_t* scales,
     }
 }
 
+// Coalesced 1152 B group layout (exact 4.5 bpw, zero pad):
+//   [0..511]    : block 2*l     (16 B) for l=0..31 -> 4 contiguous 128 B cache lines
+//   [512..1023] : block 2*l + 1 (16 B) for l=0..31 -> 4 contiguous 128 B cache lines
+//   [1024..1151]: scales (2*l, 2*l+1) (4 B) for l=0..31 -> 1 contiguous 128 B cache line
+__attribute__((unused)) static void repack_q4_coal(const uint32_t* qs, const uint16_t* scales,
+                           uint8_t* packed, uint32_t M, uint32_t K) {
+    const uint32_t groups_per_row = K / 2048;
+    uint8_t* dst = packed;
+    for (uint32_t m = 0; m < M; m++) {
+        const uint32_t* q_row = qs     + (size_t)m * (K / 8);
+        const uint16_t* s_row = scales + (size_t)m * (K / 32);
+        for (uint32_t g = 0; g < groups_per_row; g++) {
+            const uint32_t* q_grp = q_row + (size_t)g * 256;
+            for (uint32_t l = 0; l < 32; l++) {
+                memcpy(dst + l * 16u,          q_grp + (2u * l)      * 4u, 16);
+                memcpy(dst + 512u + l * 16u,   q_grp + (2u * l + 1u) * 4u, 16);
+            }
+            memcpy(dst + 1024, s_row + (size_t)g * 64, 128);
+            dst += 1152;
+        }
+    }
+}
+
+// Row-packed 9 x 512 B layout (exact 4.500 bpw, zero pad, ZERO global_load_b32!):
+//   For K=8192 (4 groups), each 4608 B row is:
+//     [0..511]     : lane l holds 16 B = 4 x uint32 = (sc[g, 2l], sc[g, 2l+1]) for g=0..3
+//     [512..4607]  : for g=0..3: [512B blk 2l for l=0..31][512B blk 2l+1 for l=0..31]
+static void repack_q4_row9(const uint32_t* qs, const uint16_t* scales,
+                           uint8_t* packed, uint32_t M, uint32_t K) {
+    const uint32_t groups_per_row = K / 2048; // 4 for K=8192
+    uint8_t* dst = packed;
+    for (uint32_t m = 0; m < M; m++) {
+        const uint32_t* q_row = qs     + (size_t)m * (K / 8);
+        const uint16_t* s_row = scales + (size_t)m * (K / 32);
+        // [0..511]: all 4 groups' fp16 scale pairs per lane -> 1 x global_load_b128!
+        for (uint32_t l = 0; l < 32; l++) {
+            uint16_t* sc_dst = (uint16_t*)(dst + l * 16u);
+            for (uint32_t g = 0; g < groups_per_row; g++) {
+                sc_dst[g * 2u + 0u] = s_row[g * 64u + 2u * l];
+                sc_dst[g * 2u + 1u] = s_row[g * 64u + 2u * l + 1u];
+            }
+        }
+        // [512..4607]: 8 x 512 B coalesced qs chunks -> 8 x global_load_b128!
+        uint8_t* q_dst = dst + 512u;
+        for (uint32_t g = 0; g < groups_per_row; g++) {
+            const uint32_t* q_grp = q_row + (size_t)g * 256;
+            for (uint32_t l = 0; l < 32; l++) {
+                memcpy(q_dst + l * 16u,        q_grp + (2u * l)      * 4u, 16);
+                memcpy(q_dst + 512u + l * 16u, q_grp + (2u * l + 1u) * 4u, 16);
+            }
+            q_dst += 1024u;
+        }
+        dst += 512u + (size_t)groups_per_row * 1024u;
+    }
+}
+
 static int run_cpu_selftest(void) {
-    const uint32_t M = 64, K = 2048;
+    const uint32_t M = 64, K = 8192;
     uint32_t* qs     = calloc((size_t)M * (K / 8), sizeof(uint32_t));
     uint16_t* scales = calloc((size_t)M * (K / 32), sizeof(uint16_t));
     uint8_t*  packed = calloc((size_t)M * (K / 2048) * 1152u, 1);
+    uint8_t*  row9   = calloc((size_t)M * (K / 2048) * 1152u, 1);
     float*    x      = calloc(K, sizeof(float));
     float*    y_ref  = calloc(M, sizeof(float));
     float*    y_alt  = calloc(M, sizeof(float));
 
     fill_q4_matrix(qs, scales, M, K, 0x12345678u);
     repack_q4_groups(qs, scales, packed, M, K);
+    repack_q4_row9(qs, scales, row9, M, K);
     uint32_t seed = 0xCAFEBABEu;
     for (uint32_t k = 0; k < K; k++) {
         x[k] = ((float)(xorshift32(&seed) & 0xFFFFu) / 32768.0f) - 1.0f;
@@ -293,10 +351,41 @@ static int run_cpu_selftest(void) {
         float e = fabsf(y_ref[m] - y_alt[m]);
         if (e > max_err) max_err = e;
     }
-    printf("CPU Q4 identity + repack self-test (M=%u, K=%u): max_abs_err = %.3e [%s]\n",
+
+    // Also verify row9 [512B all_scales][8x512B qs] exact bijection
+    for (uint32_t m = 0; m < M; m++) {
+        float acc = 0.0f;
+        const uint8_t* r_row = row9 + (size_t)m * groups_per_row * 1152u;
+        for (uint32_t g = 0; g < groups_per_row; g++) {
+            const uint8_t* q_grp = r_row + 512u + (size_t)g * 1024u;
+            for (uint32_t l = 0; l < 32; l++) {
+                const uint16_t* sc_lane = (const uint16_t*)(r_row + l * 16u);
+                for (uint32_t half = 0; half < 2; half++) {
+                    const uint32_t* q_blk = (const uint32_t*)(q_grp + half * 512u + l * 16u);
+                    float dot_q = 0.0f, sum_x = 0.0f;
+                    uint32_t b = 2u * l + half;
+                    for (uint32_t w = 0; w < 4; w++) {
+                        uint32_t word = q_blk[w];
+                        for (uint32_t n = 0; n < 8; n++) {
+                            float qf = (float)((word >> (4 * n)) & 0xFu);
+                            float xv = x[g * 2048 + b * 32 + w * 8 + n];
+                            sum_x += xv;
+                            dot_q = fmaf(qf, xv, dot_q);
+                        }
+                    }
+                    float sc = f16_to_f32(sc_lane[g * 2u + half]);
+                    acc = fmaf(sc, fmaf(-8.0f, sum_x, dot_q), acc);
+                }
+            }
+        }
+        float e = fabsf(y_ref[m] - acc);
+        if (e > max_err) max_err = e;
+    }
+
+    printf("CPU Q4 identity + repack + row9 self-test (M=%u, K=%u): max_abs_err = %.3e [%s]\n",
            M, K, max_err, max_err < 1e-4f ? "PASS" : "FAIL");
 
-    free(qs); free(scales); free(packed); free(x); free(y_ref); free(y_alt);
+    free(qs); free(scales); free(packed); free(row9); free(x); free(y_ref); free(y_alt);
     return max_err < 1e-4f ? 0 : 1;
 }
 
@@ -348,13 +437,13 @@ static double run_bw_probe(hipFunction_t fn_bw, const char* label,
                            const float* h_src, float* h_dst,
                            void* d_src, void* d_dst,
                            uint32_t num_wg, uint32_t block_x, uint32_t iters,
-                           size_t total_bytes, int smoke) {
+                           size_t total_bytes, int smoke, int contig) {
     const uint32_t grid_threads = num_wg * block_x;
     BwArgs args = {
         .src          = (uint64_t)(uintptr_t)d_src,
         .dst          = (uint64_t)(uintptr_t)d_dst,
         .iters        = iters,
-        .stride_bytes = grid_threads * 16u
+        .stride_bytes = contig ? (block_x * 16u) : (grid_threads * 16u)
     };
 
     memset(h_dst, 0, (size_t)grid_threads * sizeof(float));
@@ -366,9 +455,13 @@ static double run_bw_probe(hipFunction_t fn_bw, const char* label,
     const uint32_t check_tids[2] = { 0, grid_threads / 2 };
     for (int c = 0; c < 2; c++) {
         uint32_t tid = check_tids[c];
+        uint32_t wg  = tid / block_x;
+        uint32_t lid = tid % block_x;
         double ref = 0.0;
         for (uint32_t step = 0; step < iters * 4; step++) {
-            size_t base = ((size_t)step * grid_threads + tid) * 4;
+            size_t base = contig
+                ? (((size_t)wg * (iters * 4) + step) * block_x + lid) * 4
+                : ((size_t)step * grid_threads + tid) * 4;
             ref += h_src[base] + h_src[base + 1] + h_src[base + 2] + h_src[base + 3];
         }
         double err = fabs((double)h_dst[tid] - ref);
@@ -421,7 +514,9 @@ static double run_bw_probe(hipFunction_t fn_bw, const char* label,
 }
 
 static double bench_raw_bandwidth(hipFunction_t fn_bw, hipFunction_t fn_bw_slc,
-                                  hipFunction_t fn_bw_cu_deep, int smoke) {
+                                  hipFunction_t fn_bw_cu_deep, hipFunction_t fn_bw_cu_8wcu,
+                                  hipFunction_t fn_bw_wgp_4wcu, hipFunction_t fn_bw_wgp_2wcu,
+                                  hipFunction_t fn_bw_wgp_1wcu, int smoke) {
     const uint32_t num_wg       = smoke ? 40 : 320;
     const uint32_t block_x      = 256;
     const uint32_t grid_threads = num_wg * block_x;
@@ -429,8 +524,13 @@ static double bench_raw_bandwidth(hipFunction_t fn_bw, hipFunction_t fn_bw_slc,
     const size_t   total_floats = (size_t)grid_threads * 4 * 4 * iters;
     const size_t   total_bytes  = total_floats * sizeof(float);
 
+    const uint32_t num_wg_4w    = smoke ? 80 : 3200;
+    const uint32_t block_x_4w   = 128;
+    const uint32_t iters_4w     = smoke ? 16 : 20;
+    const uint32_t max_threads  = (num_wg_4w * block_x_4w > grid_threads) ? (num_wg_4w * block_x_4w) : grid_threads;
+
     float* h_src = malloc(total_bytes);
-    float* h_dst = malloc((size_t)grid_threads * sizeof(float));
+    float* h_dst = malloc((size_t)max_threads * sizeof(float));
     if (!h_src || !h_dst) { fprintf(stderr, "Host OOM\n"); exit(1); }
 
     for (size_t i = 0; i < total_floats; i++) {
@@ -439,7 +539,7 @@ static double bench_raw_bandwidth(hipFunction_t fn_bw, hipFunction_t fn_bw_slc,
 
     void *d_src = NULL, *d_dst = NULL;
     HIP_CHECK(hip.malloc(&d_src, total_bytes));
-    HIP_CHECK(hip.malloc(&d_dst, (size_t)grid_threads * sizeof(float)));
+    HIP_CHECK(hip.malloc(&d_dst, (size_t)max_threads * sizeof(float)));
     HIP_CHECK(hip.memcpy(d_src, h_src, total_bytes, HIP_MEMCPY_H2D));
 
     if (!smoke) {
@@ -455,22 +555,34 @@ static double bench_raw_bandwidth(hipFunction_t fn_bw, hipFunction_t fn_bw_slc,
             launch_kernel(fn_bw, num_wg, block_x, &warm, sizeof(warm));
             HIP_CHECK(hip.device_sync());
             warm_iters++;
-        } while (now_ms() - t0 < 200.0);
+        } while (now_ms() - t0 < 400.0);
         printf("Clock warmup : %.0f ms (%d bw passes)\n", now_ms() - t0, warm_iters);
     }
 
     printf("\n=== 1. Raw LPDDR5X Read Ceiling (%.1f MiB, gfx1151 ASM%s) ===\n",
            (double)total_bytes / (1024.0 * 1024.0), smoke ? ", SMOKE" : "");
     double bw_cached  = run_bw_probe(fn_bw,         "bw_read_f32x4",     h_src, h_dst, d_src, d_dst,
-                                     num_wg, block_x, iters, total_bytes, smoke);
+                                     num_wg, block_x, iters, total_bytes, smoke, 0);
     double bw_slc     = run_bw_probe(fn_bw_slc,     "bw_read_f32x4_slc", h_src, h_dst, d_src, d_dst,
-                                     num_wg, block_x, iters, total_bytes, smoke);
+                                     num_wg, block_x, iters, total_bytes, smoke, 0);
     double bw_cu_deep = run_bw_probe(fn_bw_cu_deep, "bw_read_cu_deep",   h_src, h_dst, d_src, d_dst,
-                                     num_wg, block_x, iters, total_bytes, smoke);
+                                     num_wg, block_x, iters, total_bytes, smoke, 0);
+    double bw_cu_8w   = run_bw_probe(fn_bw_cu_8wcu, "bw_read_cu_8wcu",   h_src, h_dst, d_src, d_dst,
+                                     num_wg_4w, block_x_4w, iters_4w, total_bytes, smoke, 1);
+    double bw_wgp_4w  = run_bw_probe(fn_bw_wgp_4wcu,"bw_read_wgp_4wcu",  h_src, h_dst, d_src, d_dst,
+                                     num_wg_4w, block_x_4w, iters_4w, total_bytes, smoke, 1);
+    double bw_wgp_2w  = run_bw_probe(fn_bw_wgp_2wcu,"bw_read_wgp_2wcu",  h_src, h_dst, d_src, d_dst,
+                                     num_wg_4w * 2u, 64u, iters_4w, total_bytes, smoke, 1);
+    double bw_wgp_1w  = run_bw_probe(fn_bw_wgp_1wcu,"bw_read_wgp_1wcu",  h_src, h_dst, d_src, d_dst,
+                                     num_wg_4w * 4u, 32u, iters_4w, total_bytes, smoke, 1);
     double best_bw = bw_cached;
     if (bw_slc > best_bw)     best_bw = bw_slc;
     if (bw_cu_deep > best_bw) best_bw = bw_cu_deep;
-    printf("  Official ceiling   : %.1f GB/s (max of cached, slc, cu_deep)\n", best_bw);
+    if (bw_cu_8w > best_bw)   best_bw = bw_cu_8w;
+    if (bw_wgp_4w > best_bw)  best_bw = bw_wgp_4w;
+    if (bw_wgp_2w > best_bw)  best_bw = bw_wgp_2w;
+    if (bw_wgp_1w > best_bw)  best_bw = bw_wgp_1w;
+    printf("  Official ceiling   : %.1f GB/s (max of cached, slc, cu_deep, cu_8wcu, wgp_4wcu, wgp_2wcu, wgp_1wcu)\n", best_bw);
 
     HIP_CHECK(hip.free(d_src));
     HIP_CHECK(hip.free(d_dst));
@@ -522,7 +634,8 @@ static void launch_gemv_variant(const VariantBench* v, uint32_t grid_x,
 }
 
 static float verify_gemv_variant(const VariantBench* v,
-                                 void* d_qs_pool, void* d_sc_pool, void* d_pk_pool,
+                                 void* d_qs_pool, void* d_sc_pool,
+                                 void* d_pk_pool, void* d_coal_pool,
                                  void* d_x, void* d_y,
                                  const float* h_ref, float* h_y,
                                  uint32_t M, uint32_t K) {
@@ -530,8 +643,10 @@ static float verify_gemv_variant(const VariantBench* v,
     memset(h_y, 0, (size_t)M * sizeof(float));
     HIP_CHECK(hip.memcpy(d_y, h_y, (size_t)M * sizeof(float), HIP_MEMCPY_H2D));
 
-    uint64_t p0 = v->use_packed ? (uint64_t)(uintptr_t)d_pk_pool : (uint64_t)(uintptr_t)d_qs_pool;
-    uint64_t p1 = v->use_packed ? 0ull                           : (uint64_t)(uintptr_t)d_sc_pool;
+    uint64_t p0 = (v->use_packed == 2) ? (uint64_t)(uintptr_t)d_coal_pool
+                : (v->use_packed == 1) ? (uint64_t)(uintptr_t)d_pk_pool
+                                       : (uint64_t)(uintptr_t)d_qs_pool;
+    uint64_t p1 = v->use_packed ? 0ull : (uint64_t)(uintptr_t)d_sc_pool;
     launch_gemv_variant(v, grid_x, p0, p1,
                         (uint64_t)(uintptr_t)d_x,
                         (uint64_t)(uintptr_t)d_y, K, M);
@@ -553,7 +668,8 @@ static float verify_gemv_variant(const VariantBench* v,
 }
 
 static double time_gemv_round(const VariantBench* v,
-                              void* d_qs_pool, void* d_sc_pool, void* d_pk_pool,
+                              void* d_qs_pool, void* d_sc_pool,
+                              void* d_pk_pool, void* d_coal_pool,
                               void* d_x, void* d_y,
                               uint32_t M, uint32_t K, int n_mats, int sweeps,
                               size_t qs_bytes, size_t sc_bytes, size_t pk_bytes,
@@ -563,9 +679,9 @@ static double time_gemv_round(const VariantBench* v,
     HIP_CHECK(hip.event_record(ev0, NULL));
     for (int s = 0; s < sweeps; s++) {
         for (int i = 0; i < n_mats; i++) {
-            uint64_t p0 = v->use_packed
-                              ? (uint64_t)((uintptr_t)d_pk_pool + pk_bytes * i)
-                              : (uint64_t)((uintptr_t)d_qs_pool + qs_bytes * i);
+            uint64_t p0 = (v->use_packed == 2) ? (uint64_t)((uintptr_t)d_coal_pool + pk_bytes * i)
+                        : (v->use_packed == 1) ? (uint64_t)((uintptr_t)d_pk_pool + pk_bytes * i)
+                                               : (uint64_t)((uintptr_t)d_qs_pool + qs_bytes * i);
             uint64_t p1 = v->use_packed
                               ? 0ull
                               : (uint64_t)((uintptr_t)d_sc_pool + sc_bytes * i);
@@ -583,12 +699,15 @@ static double time_gemv_round(const VariantBench* v,
 }
 
 // ---------------------------------------------------------------------------
-// Benchmark 2: Interleaved 5-round A/B of v0, v15_repack, v16a_pipe3, v16b_pipe5
+// Benchmark 2: Interleaved 5-round A/B of v0, v17b_r1 (237.7 GB/s control),
+//   v19a/b/c (coalesced 1152B + cache policy), v20a/b/c (ZERO-LDS 4w/1w/2w)
 //   smoke=1: M=512,  K=8192 (2.25 MiB)
 //   smoke=0: M=8192, K=8192 x 12 rotating matrices (432 MiB pool, cold MALL)
 // ---------------------------------------------------------------------------
 static void bench_gemv_q4_ab(hipFunction_t fn_v0, hipFunction_t fn_v15,
-                             hipFunction_t fn_v17b, hipFunction_t fn_v18,
+                             hipFunction_t fn_v17b, hipFunction_t fn_v24a,
+                             hipFunction_t fn_v28a, hipFunction_t fn_v30g,
+                             hipFunction_t fn_v31b,
                              double ceiling_gbps, int smoke) {
     const uint32_t M        = smoke ? 512  : 8192;
     const uint32_t K        = 8192;
@@ -603,6 +722,7 @@ static void bench_gemv_q4_ab(hipFunction_t fn_v0, hipFunction_t fn_v15,
     uint32_t* h_qs0 = malloc(qs_bytes);
     uint16_t* h_sc0 = malloc(sc_bytes);
     uint8_t*  h_pk0 = malloc(pk_bytes);
+    uint8_t*  h_cl0 = malloc(pk_bytes);
     float*    h_x   = malloc((size_t)K * sizeof(float));
     float*    h_y   = malloc((size_t)M * sizeof(float));
     float*    h_ref = malloc((size_t)M * sizeof(float));
@@ -612,39 +732,43 @@ static void bench_gemv_q4_ab(hipFunction_t fn_v0, hipFunction_t fn_v15,
         h_x[k] = ((float)(xorshift32(&seed) & 0xFFFFu) / 32768.0f) - 1.0f;
     }
 
-    void *d_qs_pool = NULL, *d_sc_pool = NULL, *d_pk_pool = NULL, *d_x = NULL, *d_y = NULL;
-    HIP_CHECK(hip.malloc(&d_qs_pool, qs_bytes * n_mats));
-    HIP_CHECK(hip.malloc(&d_sc_pool, sc_bytes * n_mats));
-    HIP_CHECK(hip.malloc(&d_pk_pool, pk_bytes * n_mats));
-    HIP_CHECK(hip.malloc(&d_x,       (size_t)K * sizeof(float)));
-    HIP_CHECK(hip.malloc(&d_y,       (size_t)M * sizeof(float)));
+    void *d_qs_pool = NULL, *d_sc_pool = NULL, *d_pk_pool = NULL, *d_coal_pool = NULL, *d_x = NULL, *d_y = NULL;
+    HIP_CHECK(hip.malloc(&d_qs_pool,   qs_bytes * n_mats));
+    HIP_CHECK(hip.malloc(&d_sc_pool,   sc_bytes * n_mats));
+    HIP_CHECK(hip.malloc(&d_pk_pool,   pk_bytes * n_mats));
+    HIP_CHECK(hip.malloc(&d_coal_pool, pk_bytes * n_mats));
+    HIP_CHECK(hip.malloc(&d_x,         (size_t)K * sizeof(float)));
+    HIP_CHECK(hip.malloc(&d_y,         (size_t)M * sizeof(float)));
     HIP_CHECK(hip.memcpy(d_x, h_x, (size_t)K * sizeof(float), HIP_MEMCPY_H2D));
 
     for (int i = 0; i < n_mats; i++) {
         fill_q4_matrix(h_qs0, h_sc0, M, K, 0x1000u + (uint32_t)i * 7919u);
         repack_q4_groups(h_qs0, h_sc0, h_pk0, M, K);
-        HIP_CHECK(hip.memcpy((char*)d_qs_pool + qs_bytes * i, h_qs0, qs_bytes, HIP_MEMCPY_H2D));
-        HIP_CHECK(hip.memcpy((char*)d_sc_pool + sc_bytes * i, h_sc0, sc_bytes, HIP_MEMCPY_H2D));
-        HIP_CHECK(hip.memcpy((char*)d_pk_pool + pk_bytes * i, h_pk0, pk_bytes, HIP_MEMCPY_H2D));
+        repack_q4_row9(h_qs0, h_sc0, h_cl0, M, K);
+        HIP_CHECK(hip.memcpy((char*)d_qs_pool   + qs_bytes * i, h_qs0, qs_bytes, HIP_MEMCPY_H2D));
+        HIP_CHECK(hip.memcpy((char*)d_sc_pool   + sc_bytes * i, h_sc0, sc_bytes, HIP_MEMCPY_H2D));
+        HIP_CHECK(hip.memcpy((char*)d_pk_pool   + pk_bytes * i, h_pk0, pk_bytes, HIP_MEMCPY_H2D));
+        HIP_CHECK(hip.memcpy((char*)d_coal_pool + pk_bytes * i, h_cl0, pk_bytes, HIP_MEMCPY_H2D));
         if (i == 0) {
-            // CPU reference always computed from the original split layout
             cpu_gemv_q4_split(h_qs0, h_sc0, h_x, h_ref, M, K);
         }
     }
 
-    VariantBench vars[6] = {
-        { .name = "v0_baseline",     .fn = fn_v0,   .rows_per_wg = 4,  .block_x = 128, .rows_per_wave = 0, .fixed_grid_x = 0,   .use_packed = 0 },
-        { .name = "v15_repack",      .fn = fn_v15,  .rows_per_wg = 8,  .block_x = 128, .rows_per_wave = 2, .fixed_grid_x = 0,   .use_packed = 1 },
-        { .name = "v17b_r1_2048wg",  .fn = fn_v17b, .rows_per_wg = 4,  .block_x = 128, .rows_per_wave = 1, .fixed_grid_x = 0,   .use_packed = 1 },
-        { .name = "v17b_r2_1024wg",  .fn = fn_v17b, .rows_per_wg = 8,  .block_x = 128, .rows_per_wave = 2, .fixed_grid_x = 0,   .use_packed = 1 },
-        { .name = "v17b_r4_512wg",   .fn = fn_v17b, .rows_per_wg = 16, .block_x = 128, .rows_per_wave = 4, .fixed_grid_x = 0,   .use_packed = 1 },
-        { .name = "v18c_contig_320", .fn = fn_v18,  .rows_per_wg = 8,  .block_x = 128, .rows_per_wave = 0, .fixed_grid_x = 320, .use_packed = 1 },
+    VariantBench vars[7] = {
+        { .name = "v0_baseline",     .fn = fn_v0,   .rows_per_wg = 4, .block_x = 128, .rows_per_wave = 0, .fixed_grid_x = 0, .use_packed = 0 },
+        { .name = "v15_repack",      .fn = fn_v15,  .rows_per_wg = 8, .block_x = 128, .rows_per_wave = 2, .fixed_grid_x = 0, .use_packed = 1 },
+        { .name = "v17b_r1_2048wg",  .fn = fn_v17b, .rows_per_wg = 4, .block_x = 128, .rows_per_wave = 1, .fixed_grid_x = 0, .use_packed = 1 },
+        { .name = "v24a_9xb128",     .fn = fn_v24a, .rows_per_wg = 4, .block_x = 128, .rows_per_wave = 0, .fixed_grid_x = 0, .use_packed = 2 },
+        { .name = "v28a_4w_cu8",     .fn = fn_v28a, .rows_per_wg = 4, .block_x = 128, .rows_per_wave = 0, .fixed_grid_x = 0, .use_packed = 2 },
+        { .name = "v30g_8w_wgp8",    .fn = fn_v30g, .rows_per_wg = 8, .block_x = 256, .rows_per_wave = 0, .fixed_grid_x = 0, .use_packed = 2 },
+        { .name = "v31b_4w_wgp4",    .fn = fn_v31b, .rows_per_wg = 4, .block_x = 128, .rows_per_wave = 0, .fixed_grid_x = 0, .use_packed = 2 },
     };
-    const int n_vars = 6;
+    const int n_vars = 7;
 
     // Correctness gate for every variant first
     for (int v = 0; v < n_vars; v++) {
-        vars[v].max_abs_err = verify_gemv_variant(&vars[v], d_qs_pool, d_sc_pool, d_pk_pool,
+        vars[v].max_abs_err = verify_gemv_variant(&vars[v], d_qs_pool, d_sc_pool,
+                                                  d_pk_pool, d_coal_pool,
                                                   d_x, d_y, h_ref, h_y, M, K);
     }
 
@@ -654,15 +778,16 @@ static void bench_gemv_q4_ab(hipFunction_t fn_v0, hipFunction_t fn_v15,
 
     // Warmup one sweep per variant
     for (int v = 0; v < n_vars; v++) {
-        (void)time_gemv_round(&vars[v], d_qs_pool, d_sc_pool, d_pk_pool, d_x, d_y,
+        (void)time_gemv_round(&vars[v], d_qs_pool, d_sc_pool, d_pk_pool, d_coal_pool, d_x, d_y,
                               M, K, n_mats, 1, qs_bytes, sc_bytes, pk_bytes, ev0, ev1);
     }
 
-    // Interleaved rounds: [v0, v15, v16a, v16b] x n_rounds
+    // Interleaved rounds
     for (int r = 0; r < n_rounds; r++) {
         for (int v = 0; v < n_vars; v++) {
-            vars[v].ms_samples[r] = time_gemv_round(&vars[v], d_qs_pool, d_sc_pool, d_pk_pool,
-                                                    d_x, d_y, M, K, n_mats, sweeps,
+            vars[v].ms_samples[r] = time_gemv_round(&vars[v], d_qs_pool, d_sc_pool,
+                                                    d_pk_pool, d_coal_pool, d_x, d_y,
+                                                    M, K, n_mats, sweeps,
                                                     qs_bytes, sc_bytes, pk_bytes, ev0, ev1);
         }
     }
@@ -714,9 +839,10 @@ static void bench_gemv_q4_ab(hipFunction_t fn_v0, hipFunction_t fn_v15,
     HIP_CHECK(hip.free(d_qs_pool));
     HIP_CHECK(hip.free(d_sc_pool));
     HIP_CHECK(hip.free(d_pk_pool));
+    HIP_CHECK(hip.free(d_coal_pool));
     HIP_CHECK(hip.free(d_x));
     HIP_CHECK(hip.free(d_y));
-    free(h_qs0); free(h_sc0); free(h_pk0); free(h_x); free(h_y); free(h_ref);
+    free(h_qs0); free(h_sc0); free(h_pk0); free(h_cl0); free(h_x); free(h_y); free(h_ref);
 }
 
 int main(int argc, char** argv) {
@@ -755,18 +881,26 @@ int main(int argc, char** argv) {
     hipModule_t mod = NULL;
     HIP_CHECK(hip.module_load(&mod, hsaco_path));
 
-    hipFunction_t fn_bw = NULL, fn_bw_slc = NULL, fn_bw_cu_deep = NULL;
-    hipFunction_t fn_v0 = NULL, fn_v15 = NULL, fn_v17b = NULL, fn_v18 = NULL;
+    hipFunction_t fn_bw = NULL, fn_bw_slc = NULL, fn_bw_cu_deep = NULL, fn_bw_cu_8w = NULL, fn_bw_wgp_4w = NULL, fn_bw_wgp_2w = NULL, fn_bw_wgp_1w = NULL;
+    hipFunction_t fn_v0 = NULL, fn_v15 = NULL, fn_v17b = NULL, fn_v24a = NULL;
+    hipFunction_t fn_v28a = NULL, fn_v30g = NULL, fn_v31b = NULL;
     HIP_CHECK(hip.module_get_func(&fn_bw,         mod, "bw_read_f32x4"));
     HIP_CHECK(hip.module_get_func(&fn_bw_slc,     mod, "bw_read_f32x4_slc"));
     HIP_CHECK(hip.module_get_func(&fn_bw_cu_deep, mod, "bw_read_cu_deep"));
+    HIP_CHECK(hip.module_get_func(&fn_bw_cu_8w,   mod, "bw_read_cu_8wcu"));
+    HIP_CHECK(hip.module_get_func(&fn_bw_wgp_4w,  mod, "bw_read_wgp_4wcu"));
+    HIP_CHECK(hip.module_get_func(&fn_bw_wgp_2w,  mod, "bw_read_wgp_2wcu"));
+    HIP_CHECK(hip.module_get_func(&fn_bw_wgp_1w,  mod, "bw_read_wgp_1wcu"));
     HIP_CHECK(hip.module_get_func(&fn_v0,         mod, "gemv_q4_split"));
     HIP_CHECK(hip.module_get_func(&fn_v15,        mod, "gemv_q4_split_v15"));
     HIP_CHECK(hip.module_get_func(&fn_v17b,       mod, "gemv_q4_split_v17b"));
-    HIP_CHECK(hip.module_get_func(&fn_v18,        mod, "gemv_q4_split_v18"));
+    HIP_CHECK(hip.module_get_func(&fn_v24a,       mod, "gemv_q4_split_v24a"));
+    HIP_CHECK(hip.module_get_func(&fn_v28a,       mod, "gemv_q4_split_v28a"));
+    HIP_CHECK(hip.module_get_func(&fn_v30g,       mod, "gemv_q4_split_v30g"));
+    HIP_CHECK(hip.module_get_func(&fn_v31b,       mod, "gemv_q4_split_v31b"));
 
-    double ceiling_gbps = bench_raw_bandwidth(fn_bw, fn_bw_slc, fn_bw_cu_deep, smoke);
-    bench_gemv_q4_ab(fn_v0, fn_v15, fn_v17b, fn_v18, ceiling_gbps, smoke);
+    double ceiling_gbps = bench_raw_bandwidth(fn_bw, fn_bw_slc, fn_bw_cu_deep, fn_bw_cu_8w, fn_bw_wgp_4w, fn_bw_wgp_2w, fn_bw_wgp_1w, smoke);
+    bench_gemv_q4_ab(fn_v0, fn_v15, fn_v17b, fn_v24a, fn_v28a, fn_v30g, fn_v31b, ceiling_gbps, smoke);
 
     HIP_CHECK(hip.module_unload(mod));
     return 0;
