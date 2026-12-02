@@ -581,7 +581,7 @@ static double time_gemv_round(const VariantBench* v,
 //   smoke=0: M=8192, K=8192 x 12 rotating matrices (432 MiB pool, cold MALL)
 // ---------------------------------------------------------------------------
 static void bench_gemv_q4_ab(hipFunction_t fn_v0, hipFunction_t fn_v15,
-                             hipFunction_t fn_v16a, hipFunction_t fn_v16b,
+                             hipFunction_t fn_v17a, hipFunction_t fn_v17b,
                              double ceiling_gbps, int smoke) {
     const uint32_t M        = smoke ? 512  : 8192;
     const uint32_t K        = 8192;
@@ -626,10 +626,10 @@ static void bench_gemv_q4_ab(hipFunction_t fn_v0, hipFunction_t fn_v15,
     }
 
     VariantBench vars[4] = {
-        { .name = "v0_baseline", .fn = fn_v0,   .rows_per_wg = 4, .block_x = 128, .rows_per_wave = 0, .fixed_grid_x = 0, .use_packed = 0 },
-        { .name = "v15_repack",  .fn = fn_v15,  .rows_per_wg = 8, .block_x = 128, .rows_per_wave = 2, .fixed_grid_x = 0, .use_packed = 1 },
-        { .name = "v16a_pipe3",  .fn = fn_v16a, .rows_per_wg = 8, .block_x = 128, .rows_per_wave = 2, .fixed_grid_x = 0, .use_packed = 1 },
-        { .name = "v16b_pipe5",  .fn = fn_v16b, .rows_per_wg = 8, .block_x = 128, .rows_per_wave = 2, .fixed_grid_x = 0, .use_packed = 1 },
+        { .name = "v0_baseline",     .fn = fn_v0,   .rows_per_wg = 4, .block_x = 128, .rows_per_wave = 0, .fixed_grid_x = 0, .use_packed = 0 },
+        { .name = "v15_repack",      .fn = fn_v15,  .rows_per_wg = 8, .block_x = 128, .rows_per_wave = 2, .fixed_grid_x = 0, .use_packed = 1 },
+        { .name = "v17a_pipe_lds",   .fn = fn_v17a, .rows_per_wg = 8, .block_x = 128, .rows_per_wave = 2, .fixed_grid_x = 0, .use_packed = 1 },
+        { .name = "v17b_branchless", .fn = fn_v17b, .rows_per_wg = 8, .block_x = 128, .rows_per_wave = 2, .fixed_grid_x = 0, .use_packed = 1 },
     };
     const int n_vars = 4;
 
@@ -744,17 +744,17 @@ int main(int argc, char** argv) {
     HIP_CHECK(hip.module_load(&mod, hsaco_path));
 
     hipFunction_t fn_bw = NULL, fn_bw_slc = NULL, fn_bw_cu_deep = NULL;
-    hipFunction_t fn_v0 = NULL, fn_v15 = NULL, fn_v16a = NULL, fn_v16b = NULL;
+    hipFunction_t fn_v0 = NULL, fn_v15 = NULL, fn_v17a = NULL, fn_v17b = NULL;
     HIP_CHECK(hip.module_get_func(&fn_bw,         mod, "bw_read_f32x4"));
     HIP_CHECK(hip.module_get_func(&fn_bw_slc,     mod, "bw_read_f32x4_slc"));
     HIP_CHECK(hip.module_get_func(&fn_bw_cu_deep, mod, "bw_read_cu_deep"));
     HIP_CHECK(hip.module_get_func(&fn_v0,         mod, "gemv_q4_split"));
     HIP_CHECK(hip.module_get_func(&fn_v15,        mod, "gemv_q4_split_v15"));
-    HIP_CHECK(hip.module_get_func(&fn_v16a,       mod, "gemv_q4_split_v16a"));
-    HIP_CHECK(hip.module_get_func(&fn_v16b,       mod, "gemv_q4_split_v16b"));
+    HIP_CHECK(hip.module_get_func(&fn_v17a,       mod, "gemv_q4_split_v17a"));
+    HIP_CHECK(hip.module_get_func(&fn_v17b,       mod, "gemv_q4_split_v17b"));
 
     double ceiling_gbps = bench_raw_bandwidth(fn_bw, fn_bw_slc, fn_bw_cu_deep, smoke);
-    bench_gemv_q4_ab(fn_v0, fn_v15, fn_v16a, fn_v16b, ceiling_gbps, smoke);
+    bench_gemv_q4_ab(fn_v0, fn_v15, fn_v17a, fn_v17b, ceiling_gbps, smoke);
 
     HIP_CHECK(hip.module_unload(mod));
     return 0;
