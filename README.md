@@ -1,6 +1,6 @@
 # halowire
 
-Hand-written **AMD RDNA 3.5 (`gfx1151` / Strix Halo / Radeon 8060S)** AMDGPU ISA Q4_0 GEMV and LPDDR5X roofline microbenchmark — pushing both raw reads (**244.7 GB/s**, **95.6%** of theoretical 256 GB/s LPDDR5X-8000 pin bandwidth) and single-token quantized Q4_0 GEMV (**243.7 GB/s**, **99.6%** of the 244.7 GB/s silicon ceiling, **95.2%** of 256 GB/s pin bandwidth, `max_abs_err = 1.9e-06`) right onto the physical LPDDR5X refresh limit.
+**AMD RDNA 3.5 (`gfx1151` / Strix Halo / Radeon 8060S)** AMDGPU ISA Q4_0 GEMV and LPDDR5X roofline microbenchmark — pushing both raw reads (**244.7 GB/s**, **95.6%** of theoretical 256 GB/s LPDDR5X-8000 pin bandwidth) and single-token quantized Q4_0 GEMV (**243.7 GB/s**, **99.6%** of the 244.7 GB/s silicon ceiling, **95.2%** of 256 GB/s pin bandwidth, `max_abs_err = 1.9e-06`) right onto the physical LPDDR5X refresh limit.
 
 ## Measured Silicon Hillclimb (`gfx1151`, Radeon 8060S, 40 CUs, Cold MALL `[8192×8192] × 12 = 432 MiB`)
 
